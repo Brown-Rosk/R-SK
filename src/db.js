@@ -173,7 +173,28 @@ function migrate(d) {
   CREATE TABLE IF NOT EXISTS licences (
     id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), user_id INTEGER NOT NULL REFERENCES users(id), type TEXT NOT NULL, number TEXT, issuer TEXT,
     issued_on TEXT, expires_on TEXT, notes TEXT, verified_by INTEGER REFERENCES users(id), verified_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
-  CREATE INDEX IF NOT EXISTS lic_user ON licences(user_id); CREATE INDEX IF NOT EXISTS lic_exp ON licences(expires_on);`);   // PM-typed monthly spread of remaining revenue: {"2027-01": 376000, ...}
+  CREATE INDEX IF NOT EXISTS lic_user ON licences(user_id); CREATE INDEX IF NOT EXISTS lic_exp ON licences(expires_on);
+  CREATE TABLE IF NOT EXISTS timesheet_attachments (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), week_start TEXT NOT NULL, kind TEXT NOT NULL, work_date TEXT, note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')));`);
+  ensureColumn(d, 'timesheet_entries', 'entry_type', "TEXT NOT NULL DEFAULT 'work'");   // work | rdo | annual | sick | lwop | standdown
+  ensureColumn(d, 'timesheet_entries', 'pay_class', 'TEXT');                             // NULL = split by the day rules; nt | t15 | dt = as entered
+  // Leave rows have no job: project_id must allow NULL. SQLite can't ALTER a constraint, so rebuild once.
+  const pidCol = d.prepare("PRAGMA table_info('timesheet_entries')").all().find(c => c.name === 'project_id');
+  if (pidCol && pidCol.notnull) {
+    d.exec(`PRAGMA foreign_keys=OFF; BEGIN;
+      CREATE TABLE timesheet_entries_new (
+        id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), project_id INTEGER REFERENCES projects(id),
+        cost_code TEXT, work_date TEXT NOT NULL, start_time TEXT, end_time TEXT, break_min INTEGER NOT NULL DEFAULT 30,
+        hours REAL NOT NULL DEFAULT 0, ordinary_hours REAL NOT NULL DEFAULT 0, ot1_hours REAL NOT NULL DEFAULT 0, ot2_hours REAL NOT NULL DEFAULT 0,
+        rate_used REAL, cost REAL NOT NULL DEFAULT 0, notes TEXT, status TEXT NOT NULL DEFAULT 'open',
+        approved_by INTEGER REFERENCES users(id), approved_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        entry_type TEXT NOT NULL DEFAULT 'work', pay_class TEXT);
+      INSERT INTO timesheet_entries_new SELECT id, user_id, project_id, cost_code, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, notes, status, approved_by, approved_at, created_at, entry_type, pay_class FROM timesheet_entries;
+      DROP TABLE timesheet_entries; ALTER TABLE timesheet_entries_new RENAME TO timesheet_entries;
+      CREATE INDEX IF NOT EXISTS ts_user_date ON timesheet_entries(user_id, work_date);
+      COMMIT; PRAGMA foreign_keys=ON;`);
+  }   // PM-typed monthly spread of remaining revenue: {"2027-01": 376000, ...}
   // Monthly cost review snapshots: what the forecast was at each period end — the basis for WIP and margin movement.
   d.exec(`CREATE TABLE IF NOT EXISTS cost_reviews (
     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, period TEXT NOT NULL,

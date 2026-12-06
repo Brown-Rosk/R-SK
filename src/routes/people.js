@@ -40,6 +40,19 @@ function costEntry(db, ctx, user, e) {
   return { ordinary_hours: r2(ordinary), ot1_hours: r2(ot1), ot2_hours: r2(ot2), rate_used: r2(base), cost: r2(cost), rate_found: !!rate };
 }
 const r2 = (x) => Math.round(x * 100) / 100;
+// Explicit rows from the weekly grid: a pay class the worker chose, or a leave type. Leave is paid at base (ordinary) except LWOP.
+const LEAVE = { rdo: { label: 'RDO', paid: true }, annual: { label: 'Annual leave', paid: true }, sick: { label: 'Sick / carer\'s leave', paid: true, cert: true }, lwop: { label: 'Leave without pay', paid: false }, standdown: { label: 'Stand down (inclement weather / no work)', paid: true } };
+function costRow(db, ctx, user, e) {
+  const state = stateOf(ctx, user.home_branch_id || ctx.branch?.id) || ctx.branch?.code;
+  const rate = rateFor(db, ctx.company.id, state, user.trade || 'Fire', user.classification || '');
+  let base; if (user.hourly_rate_override) base = user.hourly_rate_override; else if (user.employment_type === 'salary' && user.annual_salary) base = user.annual_salary / (52 * 38); else base = rate ? rate.base_hourly : 0;
+  const oncost = rate ? rate.oncost_pct : 0.32; const m1 = rate ? rate.ot_1 : 1.5, m2 = rate ? rate.ot_2 : 2.0; const h = e.hours;
+  if (e.entry_type && e.entry_type !== 'work') { const paid = LEAVE[e.entry_type]?.paid; return { ordinary_hours: r2(h), ot1_hours: 0, ot2_hours: 0, rate_used: r2(base), cost: paid ? r2(h * base * (1 + oncost)) : 0, rate_found: !!rate }; }
+  if (!e.pay_class) return costEntry(db, ctx, user, e);
+  const allowances = rate && user.employment_type !== 'salary' && h > 0 && e.pay_class === 'nt' ? rate.daily_allowances : 0;
+  const ordinary = e.pay_class === 'nt' ? h : 0, ot1 = e.pay_class === 't15' ? h : 0, ot2 = e.pay_class === 'dt' ? h : 0;
+  return { ordinary_hours: r2(ordinary), ot1_hours: r2(ot1), ot2_hours: r2(ot2), rate_used: r2(base), cost: r2((ordinary * base + ot1 * base * m1 + ot2 * base * m2 + allowances) * (1 + oncost)), rate_found: !!rate };
+}
 
 function hoursBetween(start, end, breakMin) {
   if (!start || !end) return 0;
@@ -108,26 +121,26 @@ module.exports = (r) => {
   // ---- my timesheet: today + this week, clock in/out ----
   function myJobs(ctx) { const s = A.projectScope(ctx); return ctx.db.prepare(`SELECT p.id, p.number, p.name FROM projects p WHERE ${s.sql} AND p.status = 'live' ORDER BY p.number`).all(...s.params); }
   function week(ctx, userId, ws) {
-    return ctx.db.prepare(`SELECT t.*, p.number project_number, p.name project_name FROM timesheet_entries t JOIN projects p ON p.id = t.project_id
+    return ctx.db.prepare(`SELECT t.*, p.number project_number, p.name project_name FROM timesheet_entries t LEFT JOIN projects p ON p.id = t.project_id
       WHERE t.user_id = ? AND t.work_date >= ? AND t.work_date < date(?, '+7 days') ORDER BY t.work_date, t.start_time`).all(userId, ws, ws);
   }
   r.get('/api/timesheets/me', A.requireBranch, (ctx) => {
     const ws = ctx.query.week || weekStart(today(ctx));
-    const open = ctx.db.prepare("SELECT t.*, p.number project_number FROM timesheet_entries t JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.end_time IS NULL AND t.status = 'open' ORDER BY t.id DESC LIMIT 1").get(ctx.user.id);
+    const open = ctx.db.prepare("SELECT t.*, p.number project_number FROM timesheet_entries t JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.start_time IS NOT NULL AND t.end_time IS NULL AND t.status = 'open' ORDER BY t.id DESC LIMIT 1").get(ctx.user.id);
     const me = ctx.db.prepare('SELECT employment_type, trade, classification FROM users WHERE id = ?').get(ctx.user.id);
     return { week_start: ws, jobs: myJobs(ctx), entries: week(ctx, ctx.user.id, ws), clocked_in: open || null, me, today: today(ctx), now: nowHM(ctx) };
   });
   r.post('/api/timesheets/clock-in', A.requireBranch, (ctx) => {
     const pid = Number(ctx.body.project_id);
     A.loadProject(ctx, pid); // must be a job they can see
-    if (ctx.db.prepare("SELECT 1 FROM timesheet_entries WHERE user_id = ? AND end_time IS NULL AND status = 'open'").get(ctx.user.id)) throw new HttpError(409, 'Already signed in — sign out first');
+    if (ctx.db.prepare("SELECT 1 FROM timesheet_entries WHERE user_id = ? AND start_time IS NOT NULL AND end_time IS NULL AND status = 'open'").get(ctx.user.id)) throw new HttpError(409, 'Already signed in — sign out first');
     const unsigned = require('./field').unsignedFor(ctx.db, ctx.user.id, pid); if (unsigned.length) { const e = new HttpError(409, `Sign the SWMS first: ${unsigned.map(u => u.title).join(', ')}`); e.data = { swms: unsigned }; throw e; }
     const info = ctx.db.prepare('INSERT INTO timesheet_entries (user_id, project_id, cost_code, work_date, start_time, notes) VALUES (?,?,?,?,?,?)').run(ctx.user.id, pid, ctx.body.cost_code || null, ctx.body.date || today(ctx), ctx.body.time || nowHM(ctx), ctx.body.notes || null);
     A.audit(ctx, 'timesheet.clock_in', 'timesheet', Number(info.lastInsertRowid), { project_id: pid });
     return { ok: true, id: Number(info.lastInsertRowid) };
   });
   r.post('/api/timesheets/clock-out', A.requireBranch, (ctx) => {
-    const e = ctx.db.prepare("SELECT * FROM timesheet_entries WHERE user_id = ? AND end_time IS NULL AND status = 'open' ORDER BY id DESC LIMIT 1").get(ctx.user.id);
+    const e = ctx.db.prepare("SELECT * FROM timesheet_entries WHERE user_id = ? AND start_time IS NOT NULL AND end_time IS NULL AND status = 'open' ORDER BY id DESC LIMIT 1").get(ctx.user.id);
     if (!e) throw new HttpError(409, 'Not signed in');
     const user = ctx.db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.user.id);
     const end = ctx.body.time || nowHM(ctx); const brk = ctx.body.break_min ?? 30;
@@ -156,7 +169,7 @@ module.exports = (r) => {
   });
   r.post('/api/timesheets/submit', A.requireBranch, (ctx) => {
     const ws = ctx.body.week || weekStart(today(ctx));
-    const n = ctx.db.prepare("UPDATE timesheet_entries SET status = 'submitted' WHERE user_id = ? AND status = 'open' AND end_time IS NOT NULL AND work_date >= ? AND work_date < date(?, '+7 days')").run(ctx.user.id, ws, ws).changes;
+    const n = ctx.db.prepare("UPDATE timesheet_entries SET status = 'submitted' WHERE user_id = ? AND status = 'open' AND NOT (start_time IS NOT NULL AND end_time IS NULL) AND work_date >= ? AND work_date < date(?, '+7 days')").run(ctx.user.id, ws, ws).changes;
     A.audit(ctx, 'timesheet.submit', 'user', ctx.user.id, { week: ws, entries: n });
     return { ok: true, submitted: n };
   });
@@ -165,16 +178,23 @@ module.exports = (r) => {
   r.get('/api/timesheets/approvals', A.requireRole('branch_manager', 'pm', 'supervisor', 'finance'), (ctx) => {
     const s = A.projectScope(ctx);
     const ws = ctx.query.week || weekStart(today(ctx));
+    const peopleSql = A.seesWholeBranch(ctx) ? 'SELECT user_id FROM branch_members WHERE branch_id = ?' : `SELECT pa.user_id FROM project_access pa JOIN projects p ON p.id = pa.project_id WHERE ${s.sql}`;
+    const peopleParams = A.seesWholeBranch(ctx) ? [ctx.branch.id] : s.params;
     const rows = ctx.db.prepare(`SELECT t.*, u.name user_name, u.initials, u.employment_type, u.trade, p.number project_number, p.name project_name FROM timesheet_entries t
-      JOIN users u ON u.id = t.user_id JOIN projects p ON p.id = t.project_id WHERE ${s.sql} AND t.work_date >= ? AND t.work_date < date(?, '+7 days') AND t.end_time IS NOT NULL
-      ORDER BY u.name, t.work_date, t.start_time`).all(...s.params, ws, ws);
+      JOIN users u ON u.id = t.user_id LEFT JOIN projects p ON p.id = t.project_id
+      WHERE ((t.project_id IS NOT NULL AND ${s.sql}) OR (t.project_id IS NULL AND t.user_id IN (${peopleSql}))) AND t.work_date >= ? AND t.work_date < date(?, '+7 days') AND NOT (t.start_time IS NOT NULL AND t.end_time IS NULL)
+      ORDER BY u.name, t.work_date, t.start_time`).all(...s.params, ...peopleParams, ws, ws);
+    const certs = ctx.db.prepare('SELECT a.*, f.id file_id, f.name file_name FROM timesheet_attachments a LEFT JOIN files f ON f.entity = ? AND f.entity_id = a.id WHERE a.week_start = ?').all('tscert', ws);
     const byUser = {}; rows.forEach(t => { const g = byUser[t.user_id] = byUser[t.user_id] || { user_id: t.user_id, user_name: t.user_name, initials: t.initials, trade: t.trade, employment_type: t.employment_type, entries: [], hours: 0, ot: 0, cost: 0, submitted: 0, approved: 0, open: 0 }; g.entries.push(t); g.hours += t.hours; g.ot += t.ot1_hours + t.ot2_hours; g.cost += t.cost; g[t.status === 'submitted' ? 'submitted' : t.status === 'approved' ? 'approved' : 'open']++; });
-    return { week_start: ws, people: Object.values(byUser) };
+    Object.values(byUser).forEach(g => g.attachments = certs.filter(c => c.user_id === g.user_id));
+    return { week_start: ws, people: Object.values(byUser), leave_types: LEAVE };
   });
   r.post('/api/timesheets/approve', A.requireRole('branch_manager', 'pm', 'supervisor'), (ctx) => {
     const ids = (ctx.body.ids || []).map(Number); if (!ids.length) throw new HttpError(400, 'ids required');
     const s = A.projectScope(ctx);
-    const ok = ctx.db.prepare(`SELECT t.id, t.project_id FROM timesheet_entries t JOIN projects p ON p.id = t.project_id WHERE ${s.sql} AND t.id IN (${ids.map(() => '?').join(',')}) AND t.status IN ('submitted','open') AND t.end_time IS NOT NULL`).all(...s.params, ...ids);
+    const peopleSql = A.seesWholeBranch(ctx) ? 'SELECT user_id FROM branch_members WHERE branch_id = ?' : `SELECT pa.user_id FROM project_access pa JOIN projects p ON p.id = pa.project_id WHERE ${s.sql}`;
+    const peopleParams = A.seesWholeBranch(ctx) ? [ctx.branch.id] : s.params;
+    const ok = ctx.db.prepare(`SELECT t.id, t.project_id FROM timesheet_entries t LEFT JOIN projects p ON p.id = t.project_id WHERE ((t.project_id IS NOT NULL AND ${s.sql}) OR (t.project_id IS NULL AND t.user_id IN (${peopleSql}))) AND t.id IN (${ids.map(() => '?').join(',')}) AND t.status IN ('submitted','open') AND NOT (t.start_time IS NOT NULL AND t.end_time IS NULL)`).all(...s.params, ...peopleParams, ...ids);
     const act = ctx.body.action === 'reject' ? 'rejected' : 'approved';
     const upd = ctx.db.prepare("UPDATE timesheet_entries SET status = ?, approved_by = ?, approved_at = datetime('now') WHERE id = ?");
     ok.forEach(t => upd.run(act, ctx.user.id, t.id));
@@ -216,4 +236,4 @@ module.exports = (r) => {
     return { by_user: byUser, by_week: byWeek, totals: tot };
   });
 };
-module.exports.costEntry = costEntry; module.exports.hoursBetween = hoursBetween; module.exports.weekStart = weekStart; module.exports.syncLabour = syncLabour;
+module.exports.costEntry = costEntry; module.exports.costRow = costRow; module.exports.LEAVE = LEAVE; module.exports.hoursBetween = hoursBetween; module.exports.weekStart = weekStart; module.exports.syncLabour = syncLabour;

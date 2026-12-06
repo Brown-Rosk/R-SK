@@ -388,3 +388,27 @@ test('field portal: SWMS gate, weekly grid, licences and expiry alerts', async (
   const other = await login('marcus.delaney@harbourlinehydraulics.com.au');
   assert.equal((await call(other, `/api/files/${lic.files[0].id}`)).status, 404);
 });
+
+test('weekly grid: pay classes and leave types cost correctly, sick cert attaches, approvals include leave', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const staff = (await call(jb, '/api/staff')).body; const crewId = (await call(jb, '/api/attendance')).body.projects.find(p => p.id === 2).people.find(x => !x.visitor).id;
+  const worker = staff.find(u => u.id === crewId); const w = await login(worker.email); await enter(w, 1);
+  const wk = (await call(w, '/api/timesheets/week')).body; const d = wk.days;
+  const r = (await call(w, '/api/timesheets/week', 'PUT', { week: wk.week_start, rows: [
+    { entry_type: 'work', project_id: 2, pay_class: 'nt', hours: { [d[0]]: 7.6 } }, { entry_type: 'work', project_id: 2, pay_class: 'dt', hours: { [d[0]]: 2 } },
+    { entry_type: 'annual', hours: { [d[1]]: 7.6 } }, { entry_type: 'lwop', hours: { [d[2]]: 7.6 } }, { entry_type: 'sick', hours: { [d[3]]: 7.6 } }, { entry_type: 'rdo', hours: { [d[4]]: 7.6 } } ] })).body;
+  assert.equal(r.saved, 6);
+  const me = (await call(w, '/api/timesheets/me')).body; const es = me.entries;
+  const dt = es.find(e => e.pay_class === 'dt'); assert.equal(dt.ot2_hours, 2); assert.equal(dt.ordinary_hours, 0); assert.ok(dt.cost > es.find(e => e.pay_class === 'nt').cost / 7.6 * 2 * 1.5);
+  const lwop = es.find(e => e.entry_type === 'lwop'); assert.equal(lwop.cost, 0); assert.equal(lwop.project_id, null);
+  const al = es.find(e => e.entry_type === 'annual'); assert.ok(al.cost > 0); assert.equal(al.ordinary_hours, 7.6);
+  assert.equal((await call(w, '/api/timesheets/attachments', 'POST', { week: wk.week_start, kind: 'sick', file: { name: 'cert.jpg', mime: 'image/jpeg', data: Buffer.from('x').toString('base64') } })).status, 201);
+  assert.equal((await call(w, '/api/timesheets/week')).body.attachments.length, 1);
+  await call(w, '/api/timesheets/submit', 'POST', { week: wk.week_start });
+  const ap = (await call(jb, `/api/timesheets/approvals?week=${wk.week_start}`)).body; const person = ap.people.find(p => p.user_id === worker.id);
+  assert.ok(person.entries.some(e => e.entry_type === 'annual')); assert.equal(person.attachments.length, 1);
+  const ids = person.entries.filter(e => e.status === 'submitted').map(e => e.id);
+  assert.equal((await call(jb, '/api/timesheets/approve', 'POST', { ids })).status, 200);
+  // leave does not land in job labour cost
+  const lab = (await call(jb, '/api/projects/2/labour')).body; assert.ok(lab.totals.approved_cost > 0);
+});

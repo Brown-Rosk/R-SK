@@ -96,6 +96,7 @@ ${contacts.length ? `<section><h2>Who to contact</h2>${contacts.map(c => `<p><b>
     const f = ctx.db.prepare('SELECT * FROM files WHERE id = ? AND company_id = ?').get(Number(ctx.params.id), ctx.company?.id); if (!f) throw new HttpError(404, 'Not found');
     if (f.entity === 'toolbox') { const t = ctx.db.prepare('SELECT project_id FROM toolbox_talks WHERE id = ?').get(f.entity_id); if (t) A.loadProject(ctx, t.project_id); }
     if (f.entity === 'swms') { const t = ctx.db.prepare('SELECT project_id FROM swms WHERE id = ?').get(f.entity_id); if (t) A.loadProject(ctx, t.project_id); }
+    if (f.entity === 'tscert') { const a = ctx.db.prepare('SELECT user_id FROM timesheet_attachments WHERE id = ?').get(f.entity_id); const mgr = ctx.user.is_group_admin || ['branch_manager', 'pm', 'supervisor', 'finance'].includes(ctx.role); if (!a || (a.user_id !== ctx.user.id && !mgr)) throw new HttpError(404, 'Not found'); }
     if (f.entity === 'licence') { const l = ctx.db.prepare('SELECT user_id FROM licences WHERE id = ?').get(f.entity_id); const mgr = ctx.user.is_group_admin || ['branch_manager', 'pm', 'supervisor', 'finance'].includes(ctx.role); if (!l || (l.user_id !== ctx.user.id && !mgr)) throw new HttpError(404, 'Not found'); }
     streamFile(ctx, f);
   });

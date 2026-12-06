@@ -123,3 +123,8 @@ textarea.in{height:auto;padding:10px 12px;min-height:80px;resize:vertical}
 #grid .gcell input:disabled{background:#F3F4F6;color:var(--muted)}#grid .gcell b{height:40px;display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--ink)}
 #grid .gtot{border-left:1px solid var(--line)}
 @media (max-width:640px){#grid .gdays{grid-template-columns:repeat(4,minmax(0,1fr))}#grid .gtot{border-left:0}}
+
+#grid .gjob select.rtype{flex:0 0 auto;max-width:180px}#grid .gjob select.pay{flex:0 0 auto;max-width:150px}#grid .grow.leave{background:#FAFAFB}#grid .cert{margin-top:8px}
+@media (max-width:640px){#grid .gjob{flex-wrap:wrap}#grid .gjob select.rtype,#grid .gjob select.pay{max-width:none;flex:1 1 45%}#grid .gjob select.job{flex:1 1 100%;order:3}}
+
+[hidden]{display:none!important}

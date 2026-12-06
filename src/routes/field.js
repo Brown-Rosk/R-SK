@@ -4,7 +4,7 @@
 const A = require('../auth');
 const { HttpError } = require('../http');
 const TZ = require('../tz');
-const { costEntry, weekStart } = require('./people');
+const { costEntry, costRow, weekStart, LEAVE } = require('./people');
 
 const LICENCE_TYPES = ['White Card (CPCCWHS1001)', 'Electrical licence', 'Plumbing / fire protection licence', 'Working at heights', 'EWP (yellow card / HRWL WP)', 'Confined space', 'Forklift (HRWL LF)', 'First aid', 'Driver licence', 'Asbestos awareness', 'Test & tag', 'Other'];
 const WARN_DAYS = 60;
@@ -30,34 +30,43 @@ module.exports = (r) => {
     const ws = ctx.query.week || weekStart(todayFor(ctx));
     const s = A.projectScope(ctx);
     const jobs = ctx.db.prepare(`SELECT p.id, p.number, p.name FROM projects p WHERE ${s.sql} AND p.status = 'live' ORDER BY p.number`).all(...s.params);
-    const entries = ctx.db.prepare(`SELECT t.*, p.number project_number FROM timesheet_entries t JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.work_date >= ? AND t.work_date < date(?, '+7 days') ORDER BY t.work_date`).all(ctx.user.id, ws, ws);
+    const entries = ctx.db.prepare(`SELECT t.*, p.number project_number FROM timesheet_entries t LEFT JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.work_date >= ? AND t.work_date < date(?, '+7 days') ORDER BY t.work_date`).all(ctx.user.id, ws, ws);
     const days = [...Array(7)].map((_, i) => { const d = new Date(ws + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
     const manual = entries.filter(e => !e.start_time); const clocked = entries.filter(e => e.start_time);
-    const rows = {}; for (const e of manual) { const row = rows[e.project_id] = rows[e.project_id] || { project_id: e.project_id, project_number: e.project_number, hours: {}, status: {}, ids: {} }; row.hours[e.work_date] = (row.hours[e.work_date] || 0) + e.hours; row.status[e.work_date] = e.status; row.ids[e.work_date] = e.id; }
+    const rows = {}; for (const e of manual) { const key = `${e.entry_type || 'work'}|${e.project_id || 0}|${e.pay_class || 'nt'}`; const row = rows[key] = rows[key] || { key, entry_type: e.entry_type || 'work', project_id: e.project_id, project_number: e.project_number, pay_class: e.pay_class || 'nt', hours: {}, status: {}, ids: {} }; row.hours[e.work_date] = (row.hours[e.work_date] || 0) + e.hours; row.status[e.work_date] = e.status; row.ids[e.work_date] = e.id; }
+    const attachments = ctx.db.prepare('SELECT a.*, f.id file_id, f.name file_name FROM timesheet_attachments a LEFT JOIN files f ON f.entity = ? AND f.entity_id = a.id WHERE a.user_id = ? AND a.week_start = ? ORDER BY a.id').all('tscert', ctx.user.id, ws);
     const locked = entries.some(e => ['submitted', 'approved'].includes(e.status));
     const unsigned = {}; for (const j of jobs) { const u = unsignedFor(ctx.db, ctx.user.id, j.id); if (u.length) unsigned[j.id] = u; }
     return { week_start: ws, days, jobs, rows: Object.values(rows), clocked, locked, submitted: entries.filter(e => e.status === 'submitted').length, approved: entries.filter(e => e.status === 'approved').length,
-      totals: days.map(d => entries.filter(e => e.work_date === d).reduce((t, e) => t + e.hours, 0)), week_hours: entries.reduce((t, e) => t + e.hours, 0), unsigned_swms: unsigned, today: todayFor(ctx) };
+      totals: days.map(d => entries.filter(e => e.work_date === d).reduce((t, e) => t + e.hours, 0)), week_hours: entries.reduce((t, e) => t + e.hours, 0), unsigned_swms: unsigned, today: todayFor(ctx), leave_types: LEAVE, pay_classes: { nt: 'Normal time', t15: 'Time and a half', dt: 'Double time' }, attachments };
   });
   // Save the grid: body { week, rows: [{ project_id, hours: { 'YYYY-MM-DD': h } }] }. Replaces this week's open manual entries.
   r.put('/api/timesheets/week', A.requireBranch, (ctx) => {
     const ws = ctx.body.week || weekStart(todayFor(ctx)); const db = ctx.db;
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(ctx.user.id);
     const s = A.projectScope(ctx); const allowed = new Set(db.prepare(`SELECT p.id FROM projects p WHERE ${s.sql}`).all(...s.params).map(p => p.id));
-    const rows = (ctx.body.rows || []).filter(x => allowed.has(Number(x.project_id)));
-    const blocked = []; for (const x of rows) { if (Object.values(x.hours || {}).some(h => +h > 0) && unsignedFor(db, ctx.user.id, Number(x.project_id)).length) blocked.push(Number(x.project_id)); }
+    const rows = (ctx.body.rows || []).map(x => ({ ...x, entry_type: LEAVE[x.entry_type] ? x.entry_type : 'work', pay_class: ['nt', 't15', 'dt'].includes(x.pay_class) ? x.pay_class : 'nt' })).filter(x => x.entry_type !== 'work' || allowed.has(Number(x.project_id)));
+    const blocked = []; for (const x of rows) { if (x.entry_type === 'work' && Object.values(x.hours || {}).some(h => +h > 0) && unsignedFor(db, ctx.user.id, Number(x.project_id)).length) blocked.push(Number(x.project_id)); }
     if (blocked.length) throw new HttpError(409, 'Sign the SWMS for each job before recording hours on it');
     db.exec('BEGIN');
     try {
       db.prepare("DELETE FROM timesheet_entries WHERE user_id = ? AND start_time IS NULL AND status IN ('open','rejected') AND work_date >= ? AND work_date < date(?, '+7 days')").run(ctx.user.id, ws, ws);
-      const ins = db.prepare('INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status) VALUES (?,?,?,NULL,NULL,0,?,?,?,?,?,?,?)');
+      const ins = db.prepare('INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status, entry_type, pay_class) VALUES (?,?,?,NULL,NULL,0,?,?,?,?,?,?,?,?,?)');
       let n = 0;
       for (const x of rows) for (const [date, h] of Object.entries(x.hours || {})) { const hours = Math.min(24, Math.max(0, +h || 0)); if (!hours || date < ws || date >= addDays(ws, 7)) continue;
-        if (db.prepare("SELECT 1 FROM timesheet_entries WHERE user_id = ? AND project_id = ? AND work_date = ? AND start_time IS NULL AND status IN ('submitted','approved')").get(ctx.user.id, Number(x.project_id), date)) continue; // locked cell stays
-        const c = costEntry(db, ctx, user, { work_date: date, hours }); ins.run(ctx.user.id, Number(x.project_id), date, hours, c.ordinary_hours, c.ot1_hours, c.ot2_hours, c.rate_used, c.cost, 'open'); n++; }
+        const pid = x.entry_type === 'work' ? Number(x.project_id) : null;
+        if (db.prepare("SELECT 1 FROM timesheet_entries WHERE user_id = ? AND project_id IS ? AND work_date = ? AND start_time IS NULL AND status IN ('submitted','approved') AND entry_type = ? AND COALESCE(pay_class,'nt') = ?").get(ctx.user.id, pid, date, x.entry_type, x.pay_class)) continue; // locked cell stays
+        const c = costRow(db, ctx, user, { work_date: date, hours, entry_type: x.entry_type, pay_class: x.entry_type === 'work' ? x.pay_class : null }); ins.run(ctx.user.id, pid, date, hours, c.ordinary_hours, c.ot1_hours, c.ot2_hours, c.rate_used, c.cost, 'open', x.entry_type, x.entry_type === 'work' ? x.pay_class : null); n++; }
       db.exec('COMMIT'); A.audit(ctx, 'timesheet.week', 'user', ctx.user.id, { week: ws, cells: n }); return { ok: true, saved: n };
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   });
+  // Medical certificate (or other evidence) for the week. Body { week, kind: 'sick', work_date?, note?, file }
+  r.post('/api/timesheets/attachments', A.requireBranch, (ctx) => {
+    const b = ctx.body; const ws = b.week || weekStart(todayFor(ctx)); if (!b.file || !b.file.data) throw new HttpError(400, 'Attach a photo or PDF');
+    const info = ctx.db.prepare('INSERT INTO timesheet_attachments (user_id, week_start, kind, work_date, note) VALUES (?,?,?,?,?)').run(ctx.user.id, ws, b.kind || 'sick', b.work_date || null, String(b.note || '').trim() || null);
+    const id = Number(info.lastInsertRowid); saveFile(ctx, 'tscert', id, b.file); A.audit(ctx, 'timesheet.attachment', 'user', ctx.user.id, { week: ws, kind: b.kind }); ctx.status = 201; return { id };
+  });
+  r.delete('/api/timesheets/attachments/:id', A.requireBranch, (ctx) => { const a = ctx.db.prepare('SELECT * FROM timesheet_attachments WHERE id = ? AND user_id = ?').get(Number(ctx.params.id), ctx.user.id); if (!a) throw new HttpError(404, 'Not found'); ctx.db.prepare('DELETE FROM timesheet_attachments WHERE id = ?').run(a.id); return { ok: true }; });
   function addDays(d, n) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
 
   // ---------- SWMS ----------
