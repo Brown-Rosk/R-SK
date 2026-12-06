@@ -316,3 +316,24 @@ test('CSV imports: schedule of values, cost codes and claim progress', async () 
   assert.equal((await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: sovCsv })).status, 409);
   assert.equal((await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: 'code,description,amount\nA4,Extra,1000\n', mode: 'append' })).body.imported, 1);
 });
+
+test('reports: monthly ties to reviews, quarterly sums its months, forecast spreads secured work', async () => {
+  const dir = await login('director@premiersg.com.au');
+  const prev = new Date(); prev.setUTCDate(1); prev.setUTCMonth(prev.getUTCMonth() - 1); const period = prev.toISOString().slice(0, 7);
+  const m = (await call(dir, `/api/reports/monthly?period=${period}`)).body;
+  assert.ok(m.rows.length > 10); assert.ok(m.totals.reviewed >= m.rows.length - 2);
+  const r = m.rows.find(x => x.source === 'review');
+  assert.ok(Math.abs(r.revenue - (r.close.earned - r.open.earned)) < 0.01); assert.ok(Math.abs(r.gp - (r.revenue - r.cost)) < 0.01);
+  const q = (await call(dir, `/api/reports/quarterly?q=${period.slice(0, 4)}-Q${Math.ceil(+period.slice(5, 7) / 3)}`)).body;
+  assert.equal(q.months.length, 3);
+  const sumRev = q.months.reduce((t, x) => t + x.totals.revenue, 0); assert.ok(Math.abs(sumRev - q.totals.revenue) < 1);
+  const f = (await call(dir, '/api/reports/forecast')).body;
+  assert.equal(f.months.length, 3); assert.equal(f.month_totals.length, 3);
+  const job = f.rows[0]; const spread = job.by_month.reduce((t, x) => t + x.revenue, 0);
+  assert.ok(Math.abs(spread + job.beyond_revenue - job.remaining_revenue) < 1);
+  // a PM cannot pull branch reports; a BM can
+  const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
+  assert.equal((await call(wade, '/api/reports/monthly')).status, 403);
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  assert.equal((await call(jb, '/api/reports/monthly')).status, 200);
+});

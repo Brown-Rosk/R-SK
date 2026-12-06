@@ -16,6 +16,7 @@ function buildApp(dbFile) {
   require('./src/routes/admin')(r);
   require('./src/routes/insights')(r);
   require('./src/routes/people')(r);
+  require('./src/routes/reports')(r);
   require('./src/routes/site')(r);
   r.get('/api/health', () => ({ ok: true, time: new Date().toISOString() }));
   r.get('/.*', serveStatic(path.join(__dirname, 'public')));
