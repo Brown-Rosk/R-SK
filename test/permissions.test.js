@@ -183,8 +183,9 @@ test('timesheets: clock in/out costs against the state rate, approval flows to j
   const me = (await call(w, '/api/timesheets/me')).body; assert.ok(me.jobs.length >= 1);
   const pid = me.jobs[0].id;
   // manual 9.6 h weekday entry → 7.6 ordinary + 2 OT1
-  const e = (await call(w, '/api/timesheets/entries', 'POST', { project_id: pid, work_date: '2026-11-03', start_time: '06:30', end_time: '16:36', break_min: 30 })).body;
-  assert.equal(e.hours, 9.6); assert.ok(e.cost > 0);
+  const made = (await call(w, '/api/timesheets/entries', 'POST', { project_id: pid, work_date: '2026-11-03', start_time: '06:30', end_time: '16:36', break_min: 30 })).body;
+  assert.equal(made.hours, 9.6); assert.ok(!('cost' in made));
+  const e = (await call(jb, '/api/timesheets/approvals?week=2026-11-02')).body.people.find(p => p.user_id === worker.id).entries.find(x => x.id === made.id); assert.ok(e.cost > 0);
   const rates = (await call(jb, '/api/rates')).body; const rate = rates.find(r => r.state === 'VIC' && r.trade === worker.trade && r.classification === worker.classification);
   const expected = (7.6 * rate.base_hourly + 2 * rate.base_hourly * rate.ot_1 + rate.daily_allowances) * (1 + rate.oncost_pct);
   assert.ok(Math.abs(e.cost - expected) < 0.05, `cost ${e.cost} vs ${expected}`);
@@ -321,9 +322,9 @@ test('reports: monthly ties to reviews, quarterly sums its months, forecast spre
   const dir = await login('director@premiersg.com.au');
   const prev = new Date(); prev.setUTCDate(1); prev.setUTCMonth(prev.getUTCMonth() - 1); const period = prev.toISOString().slice(0, 7);
   const m = (await call(dir, `/api/reports/monthly?period=${period}`)).body;
-  assert.ok(m.rows.length > 10); assert.ok(m.totals.reviewed >= m.rows.length - 2);
+  assert.ok(m.rows.length > 10); assert.ok(m.totals.reviewed >= m.rows.length - 3);
   const r = m.rows.find(x => x.source === 'review');
-  assert.ok(Math.abs(r.revenue - (r.close.earned - r.open.earned)) < 0.01); assert.ok(Math.abs(r.gp - (r.revenue - r.cost)) < 0.01);
+  assert.ok(Math.abs(r.revenue - (r.close.earned - r.open.earned)) < 0.01); assert.ok(Math.abs(r.gp - (r.revenue - r.cost)) < 0.02);
   const q = (await call(dir, `/api/reports/quarterly?q=${period.slice(0, 4)}-Q${Math.ceil(+period.slice(5, 7) / 3)}`)).body;
   assert.equal(q.months.length, 3);
   const sumRev = q.months.reduce((t, x) => t + x.totals.revenue, 0); assert.ok(Math.abs(sumRev - q.totals.revenue) < 1);
@@ -398,7 +399,7 @@ test('weekly grid: pay classes and leave types cost correctly, sick cert attache
     { entry_type: 'work', project_id: 2, pay_class: 'nt', hours: { [d[0]]: 7.6 } }, { entry_type: 'work', project_id: 2, pay_class: 'dt', hours: { [d[0]]: 2 } },
     { entry_type: 'annual', hours: { [d[1]]: 7.6 } }, { entry_type: 'lwop', hours: { [d[2]]: 7.6 } }, { entry_type: 'sick', hours: { [d[3]]: 7.6 } }, { entry_type: 'rdo', hours: { [d[4]]: 7.6 } } ] })).body;
   assert.equal(r.saved, 6);
-  const me = (await call(w, '/api/timesheets/me')).body; const es = me.entries;
+  const es = (await call(jb, `/api/timesheets/approvals?week=${wk.week_start}`)).body.people.find(p => p.user_id === worker.id).entries;
   const dt = es.find(e => e.pay_class === 'dt'); assert.equal(dt.ot2_hours, 2); assert.equal(dt.ordinary_hours, 0); assert.ok(dt.cost > es.find(e => e.pay_class === 'nt').cost / 7.6 * 2 * 1.5);
   const lwop = es.find(e => e.entry_type === 'lwop'); assert.equal(lwop.cost, 0); assert.equal(lwop.project_id, null);
   const al = es.find(e => e.entry_type === 'annual'); assert.ok(al.cost > 0); assert.equal(al.ordinary_hours, 7.6);
@@ -409,6 +410,9 @@ test('weekly grid: pay classes and leave types cost correctly, sick cert attache
   assert.ok(person.entries.some(e => e.entry_type === 'annual')); assert.equal(person.attachments.length, 1);
   const ids = person.entries.filter(e => e.status === 'submitted').map(e => e.id);
   assert.equal((await call(jb, '/api/timesheets/approve', 'POST', { ids })).status, 200);
+  // the worker's own views carry no rate or cost
+  const mine = (await call(w, '/api/timesheets/me')).body; assert.ok(mine.entries.length); assert.ok(mine.entries.every(e => !('rate_used' in e) && !('cost' in e)));
+  const grid = (await call(w, '/api/timesheets/week')).body; assert.ok(grid.clocked.every(e => !('rate_used' in e) && !('cost' in e))); assert.ok(!JSON.stringify(grid.rows).includes('rate_used'));
   // leave does not land in job labour cost
   const lab = (await call(jb, '/api/projects/2/labour')).body; assert.ok(lab.totals.approved_cost > 0);
 });

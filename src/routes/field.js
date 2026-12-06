@@ -32,7 +32,7 @@ module.exports = (r) => {
     const jobs = ctx.db.prepare(`SELECT p.id, p.number, p.name FROM projects p WHERE ${s.sql} AND p.status = 'live' ORDER BY p.number`).all(...s.params);
     const entries = ctx.db.prepare(`SELECT t.*, p.number project_number FROM timesheet_entries t LEFT JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.work_date >= ? AND t.work_date < date(?, '+7 days') ORDER BY t.work_date`).all(ctx.user.id, ws, ws);
     const days = [...Array(7)].map((_, i) => { const d = new Date(ws + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
-    const manual = entries.filter(e => !e.start_time); const clocked = entries.filter(e => e.start_time);
+    const manual = entries.filter(e => !e.start_time); const clocked = entries.filter(e => e.start_time).map(e => { const { rate_used, cost, ...rest } = e; return rest; }); // no rates to the worker
     const rows = {}; for (const e of manual) { const key = `${e.entry_type || 'work'}|${e.project_id || 0}|${e.pay_class || 'nt'}`; const row = rows[key] = rows[key] || { key, entry_type: e.entry_type || 'work', project_id: e.project_id, project_number: e.project_number, pay_class: e.pay_class || 'nt', hours: {}, status: {}, ids: {} }; row.hours[e.work_date] = (row.hours[e.work_date] || 0) + e.hours; row.status[e.work_date] = e.status; row.ids[e.work_date] = e.id; }
     const attachments = ctx.db.prepare('SELECT a.*, f.id file_id, f.name file_name FROM timesheet_attachments a LEFT JOIN files f ON f.entity = ? AND f.entity_id = a.id WHERE a.user_id = ? AND a.week_start = ? ORDER BY a.id').all('tscert', ctx.user.id, ws);
     const locked = entries.some(e => ['submitted', 'approved'].includes(e.status));

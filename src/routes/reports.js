@@ -59,7 +59,7 @@ function monthRow(db, p, period) {
   const act = activityIn(db, p, period + '-01', monthEnd(period));
   const revenue = close.earned - open.earned; const cost = close.actual - open.actual;
   return { id: p.id, number: p.number, name: p.name, branch_code: p.branch_code, branch_name: p.branch_name, discipline: p.discipline, pm: p.lead_pm_name, status: p.status,
-    open, close, revenue: r2(revenue), cost: r2(cost), gp: r2(revenue - cost), gp_pct: revenue ? (revenue - cost) / revenue : null,
+    open, close, revenue: r2(revenue), cost: r2(cost), gp: r2(r2(revenue) - r2(cost)), gp_pct: revenue ? (revenue - cost) / revenue : null,
     margin_move: close.margin != null && open.margin != null ? close.margin - open.margin : null, ...act, source: close.source };
 }
 

@@ -105,6 +105,7 @@ module.exports = (r) => {
   // ---- wage rates ----
   r.get('/api/rates', A.requireUser, (ctx) => {
     if (!ctx.company) throw new HttpError(403, 'Choose a company first');
+    if (!(ctx.user.is_group_admin || ['branch_manager', 'finance', 'pm', 'supervisor', 'estimator'].includes(ctx.role))) throw new HttpError(403, 'Wage rates are visible to managers only');
     return ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? ORDER BY state, trade, base_hourly').all(ctx.company.id);
   });
   r.put('/api/rates', A.requireUser, (ctx) => {
@@ -128,7 +129,9 @@ module.exports = (r) => {
     const ws = ctx.query.week || weekStart(today(ctx));
     const open = ctx.db.prepare("SELECT t.*, p.number project_number FROM timesheet_entries t JOIN projects p ON p.id = t.project_id WHERE t.user_id = ? AND t.start_time IS NOT NULL AND t.end_time IS NULL AND t.status = 'open' ORDER BY t.id DESC LIMIT 1").get(ctx.user.id);
     const me = ctx.db.prepare('SELECT employment_type, trade, classification FROM users WHERE id = ?').get(ctx.user.id);
-    return { week_start: ws, jobs: myJobs(ctx), entries: week(ctx, ctx.user.id, ws), clocked_in: open || null, me, today: today(ctx), now: nowHM(ctx) };
+    // Workers never receive their rate or the costed value of their time — that is payroll's and the PM's view, not the timesheet's.
+    const strip = (e) => { const { rate_used, cost, ...rest } = e; return rest; };
+    return { week_start: ws, jobs: myJobs(ctx), entries: week(ctx, ctx.user.id, ws).map(strip), clocked_in: open ? strip(open) : null, me, today: today(ctx), now: nowHM(ctx) };
   });
   r.post('/api/timesheets/clock-in', A.requireBranch, (ctx) => {
     const pid = Number(ctx.body.project_id);
@@ -149,7 +152,7 @@ module.exports = (r) => {
     ctx.db.prepare('UPDATE timesheet_entries SET end_time = ?, break_min = ?, hours = ?, ordinary_hours = ?, ot1_hours = ?, ot2_hours = ?, rate_used = ?, cost = ?, notes = COALESCE(?, notes) WHERE id = ?')
       .run(end, brk, hours, c.ordinary_hours, c.ot1_hours, c.ot2_hours, c.rate_used, c.cost, ctx.body.notes || null, e.id);
     A.audit(ctx, 'timesheet.clock_out', 'timesheet', e.id, { hours });
-    return { ok: true, hours, rate_found: c.rate_found };
+    return { ok: true, hours, rate_found: c.rate_found }; // no cost in the reply
   });
   // Manual entry / edit (own, while open or rejected). Body: project_id, work_date, start_time, end_time, break_min, notes
   r.post('/api/timesheets/entries', A.requireBranch, (ctx) => {
@@ -159,7 +162,7 @@ module.exports = (r) => {
     const c = costEntry(ctx.db, ctx, user, { work_date: b.work_date, hours });
     const info = ctx.db.prepare('INSERT INTO timesheet_entries (user_id, project_id, cost_code, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, notes, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(ctx.user.id, pid, b.cost_code || null, b.work_date, b.start_time || null, b.end_time || null, b.break_min ?? 30, hours, c.ordinary_hours, c.ot1_hours, c.ot2_hours, c.rate_used, c.cost, b.notes || null, 'open');
-    return { ok: true, id: Number(info.lastInsertRowid), hours, cost: c.cost };
+    return { ok: true, id: Number(info.lastInsertRowid), hours };
   });
   r.delete('/api/timesheets/entries/:id', A.requireBranch, (ctx) => {
     const e = ctx.db.prepare('SELECT * FROM timesheet_entries WHERE id = ?').get(Number(ctx.params.id)); if (!e) throw new HttpError(404, 'Not found');
