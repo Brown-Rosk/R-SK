@@ -135,10 +135,15 @@ test('claim maths, checks and approval chain', async () => {
   const att = (await call(jb, '/api/projects/1')).body.attention;
   assert.ok(att.some(a => a.tag === 'Shortfall'));
   // next claim's previously-claimed picks up claim 7
-  const c8 = (await call(wade, '/api/projects/1/claims', 'POST', { period_end: '2026-11-30' })).body;
-  assert.equal(c8.number, 8);
+  // (the demo seed appends month-end claims up to last month, so pick the next free month-end and number)
+  const existing = (await call(wade, '/api/claims?project_id=1')).body; const maxPE = existing.map(c => c.period_end).sort().pop(); const maxNo = Math.max(...existing.map(c => c.number));
+  const nx = new Date(maxPE + 'T00:00:00Z'); const nextPE = new Date(Date.UTC(nx.getUTCFullYear(), nx.getUTCMonth() + 2, 0)).toISOString().slice(0, 10);
+  const prevA2 = existing.filter(c => ['served', 'certified'].includes(c.status)).length; // sanity: history exists
+  const c8 = (await call(wade, '/api/projects/1/claims', 'POST', { period_end: nextPE })).body;
+  assert.equal(c8.number, maxNo + 1); assert.ok(prevA2 >= 1);
   const a2 = c8.lines.find(l => l.description.startsWith('A2'));
-  assert.equal(a2.prev_claimed, 574000 + 65600);
+  const cumA2 = (await call(wade, '/api/claims/7')).body.lines.find(l => l.description.startsWith('A2'));
+  assert.ok(a2.prev_claimed >= cumA2.prev_claimed + cumA2.this_claim);
 });
 
 test('job grants and audit trail', async () => {

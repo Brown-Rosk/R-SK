@@ -767,29 +767,34 @@ async function viewLicenceRegister(q) {
 
 // S-curve chart for a job: monthly revenue bars (past = earned movement, future = forecast spread) and the cumulative curve.
 function sCurveSvg(P) {
-  const hist = P.history; const fut = P.months; const W = 760, H = 310, L = 56, R = 16, T = 18, B = 52; const iw = W - L - R, ih = H - T - B;
+  const C = { earned: '#2563EB', earnedLt: '#BFDBFE', fcast: '#93C5FD', cost: '#F59E0B', costLt: '#FDE68A', claimed: '#16A34A', profile: '#C8102E', contract: '#6B7280', today: '#111827' };
+  const hist = P.history; const fut = P.months; const W = 760, H = 336, L = 58, R = 16, T = 18, B = 76; const iw = W - L - R, ih = H - T - B;
   const pts = []; let prevE = 0;
-  hist.forEach((h, i) => { pts.push({ period: h.period, bar: i === 0 ? 0 : Math.max(0, h.earned - prevE), opening: i === 0 && hist.length > 1, cum: h.earned, cumP: P.profile ? h.earned : null, kind: h.source === 'live' ? 'live' : 'past' }); prevE = h.earned; });
-  let cumA = P.earned, cumP = P.earned; fut.forEach(m => { cumA += m.auto; cumP += m.current; pts.push({ period: m.period, bar: m.auto, barP: m.current, cum: cumA, cumP, kind: 'future' }); });
+  hist.forEach((h, i) => { pts.push({ period: h.period, bar: i === 0 ? 0 : Math.max(0, h.earned - prevE), opening: i === 0 && hist.length > 1, cum: h.earned, cumP: h.earned, cost: h.actual, claimed: h.claimed, kind: h.source === 'live' ? 'live' : 'past' }); prevE = h.earned; });
+  let cumA = P.earned, cumP = P.earned, cumC = P.actual || 0; fut.forEach(m => { cumA += m.auto; cumP += m.current; cumC += m.cost || 0; pts.push({ period: m.period, bar: m.auto, barP: m.current, cum: cumA, cumP, cost: cumC, kind: 'future' }); });
   if (!pts.length) return '<div class="empty">No data yet.</div>';
-  const maxBar = Math.max(1, ...pts.map(p => Math.max(p.bar, p.barP || 0))); const maxCum = Math.max(P.contract_total, ...pts.map(p => p.cum));
-  const n = pts.length; const bw = iw / n; const x = (i) => L + i * bw; const yb = (v) => T + ih - (v / maxBar) * ih * 0.55; const yc = (v) => T + ih - (v / maxCum) * ih;
+  const maxBar = Math.max(1, ...pts.map(p => Math.max(p.bar, p.barP || 0))); const maxCum = Math.max(P.contract_total, ...pts.map(p => Math.max(p.cum, p.cost || 0)));
+  const n = pts.length; const bw = iw / n; const x = (i) => L + i * bw; const yb = (v) => T + ih - (v / maxBar) * ih * 0.5; const yc = (v) => T + ih - (v / maxCum) * ih;
   const lbl = (per, i) => { const d = new Date(per + '-15'); const t = d.toLocaleString('en-AU', { month: 'short', timeZone: 'UTC' }) + (d.getUTCMonth() === 0 || per === pts[0].period ? ` ${String(d.getUTCFullYear()).slice(2)}` : ''); return i === 0 && pts[0].opening ? 'to ' + t : t; };
   const fmtK = (v) => v >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'M' : '$' + Math.round(v / 1e3) + 'k';
-  const grid = [0, 0.25, 0.5, 0.75, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${yc(maxCum * f)}" y2="${yc(maxCum * f)}" stroke="var(--line)" /><text x="${L - 6}" y="${yc(maxCum * f) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${fmtK(maxCum * f)}</text>`).join('');
-  const bars = pts.map((p, i) => `<rect x="${x(i) + bw * 0.18}" y="${yb(p.bar)}" width="${bw * 0.64}" height="${T + ih - yb(p.bar)}" rx="2" fill="${p.kind === 'future' ? 'var(--line)' : p.kind === 'live' ? '#9A9DA5' : 'var(--ink)'}" opacity="${p.kind === 'future' ? 1 : 0.85}"><title>${lbl(p.period)}: ${fmtK(p.bar)}${p.kind === 'future' ? ' (S-curve)' : ''}</title></rect>${p.barP != null && P.profile ? `<rect x="${x(i) + bw * 0.5}" y="${yb(p.barP)}" width="${bw * 0.32}" height="${T + ih - yb(p.barP)}" rx="2" fill="var(--orange)" opacity=".85"><title>${lbl(p.period)}: ${fmtK(p.barP)} (PM profile)</title></rect>` : ''}`).join('');
-  const line = (key, color, dash) => `<polyline fill="none" stroke="${color}" stroke-width="2.5" ${dash ? 'stroke-dasharray="6 4"' : ''} points="${pts.map((p, i) => `${x(i) + bw / 2},${yc(p[key])}`).join(' ')}" />`;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${yc(maxCum * f)}" y2="${yc(maxCum * f)}" stroke="#E5E7EB" /><text x="${L - 6}" y="${yc(maxCum * f) + 4}" text-anchor="end" font-size="10" fill="#6B7280">${fmtK(maxCum * f)}</text>`).join('');
+  const bars = pts.map((p, i) => `<rect x="${x(i) + bw * 0.18}" y="${yb(p.bar)}" width="${bw * 0.64}" height="${T + ih - yb(p.bar)}" rx="2" fill="${p.kind === 'future' ? C.fcast : p.kind === 'live' ? C.earnedLt : C.earned}"><title>${lbl(p.period, i)}: ${fmtK(p.bar)}${p.kind === 'future' ? ' forecast (S-curve)' : ' earned'}</title></rect>${p.barP != null && P.profile ? `<rect x="${x(i) + bw * 0.5}" y="${yb(p.barP)}" width="${bw * 0.32}" height="${T + ih - yb(p.barP)}" rx="2" fill="${C.profile}" opacity=".9"><title>${lbl(p.period, i)}: ${fmtK(p.barP)} (PM profile)</title></rect>` : ''}`).join('');
   const todayIdx = pts.findIndex(p => p.kind === 'live'); const split = todayIdx >= 0 ? x(todayIdx) + bw : L;
-  const contractLine = `<line x1="${L}" x2="${W - R}" y1="${yc(P.contract_total)}" y2="${yc(P.contract_total)}" stroke="var(--orange)" stroke-dasharray="2 4" /><text x="${W - R}" y="${yc(P.contract_total) - 4}" text-anchor="end" font-size="10" fill="var(--orange)">contract ${fmtK(P.contract_total)}</text>`;
-  const xl = pts.map((p, i) => (n > 14 && i % 2) ? '' : `<text x="${x(i) + bw / 2}" y="${H - B + 14}" text-anchor="middle" font-size="10" fill="var(--muted)">${lbl(p.period, i)}</text>`).join('');
-  const pastCum = pts.filter(p => p.kind !== 'future'); const futCum = pts.filter(p => p.kind !== 'past');
-  const seg = (arr, offset, key, color, dash) => `<polyline fill="none" stroke="${color}" stroke-width="2.5" ${dash ? 'stroke-dasharray="6 4"' : ''} points="${arr.map((p, i) => `${x(offset + i) + bw / 2},${yc(p[key])}`).join(' ')}" />`;
-  const dot = todayIdx >= 0 ? `<circle cx="${x(todayIdx) + bw / 2}" cy="${yc(pts[todayIdx].cum)}" r="4.5" fill="var(--ink)" stroke="#fff" stroke-width="2" /><text x="${x(todayIdx) + bw / 2}" y="${yc(pts[todayIdx].cum) - 12}" text-anchor="end" font-size="11" font-weight="600" fill="var(--ink)">${pct(P.pct_complete)} · ${fmtK(P.earned)}</text>` : '';
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-height:340px" role="img" aria-label="S-curve: earned revenue to date and forecast to practical completion">
-    <rect x="${split}" y="${T}" width="${W - R - split}" height="${ih}" fill="#FAFAFB" />${grid}${contractLine}${bars}
-    ${seg(pastCum, 0, 'cum', 'var(--ink)', false)}${seg(futCum, Math.max(0, todayIdx), 'cum', 'var(--ink)', true)}${P.profile ? seg(futCum, Math.max(0, todayIdx), 'cumP', 'var(--orange)', true) : ''}${dot}
-    <text x="${split + 6}" y="${T + 12}" font-size="10" fill="var(--muted)">forecast →</text>${xl}
-    <g font-size="11" fill="var(--muted)" transform="translate(${L},${H - 16})"><rect width="10" height="10" fill="var(--ink)" opacity=".85"/><text x="14" y="9">earned per month</text><rect x="120" width="10" height="10" fill="var(--line)"/><text x="134" y="9">S-curve forecast</text><line x1="240" x2="266" y1="5" y2="5" stroke="var(--ink)" stroke-width="2.5" stroke-dasharray="6 4"/><text x="270" y="9">cumulative to PC</text>${P.profile ? '<rect x="380" width="10" height="10" fill="var(--orange)" opacity=".85"/><text x="394" y="9">PM profile</text>' : ''}</g></svg>`;
+  const seg = (arr, offset, key, color, dash, wdt = 2.5) => `<polyline fill="none" stroke="${color}" stroke-width="${wdt}" stroke-linejoin="round" ${dash ? 'stroke-dasharray="6 4"' : ''} points="${arr.filter(p => p[key] != null).map((p) => `${x(pts.indexOf(p)) + bw / 2},${yc(p[key])}`).join(' ')}" />`;
+  const pastPts = pts.filter(p => p.kind !== 'future'); const futPts = pts.filter(p => p.kind !== 'past');
+  const contractLine = `<line x1="${L}" x2="${W - R}" y1="${yc(P.contract_total)}" y2="${yc(P.contract_total)}" stroke="${C.contract}" stroke-dasharray="2 4" /><text x="${W - R}" y="${yc(P.contract_total) - 4}" text-anchor="end" font-size="10" fill="${C.contract}">contract ${fmtK(P.contract_total)}</text>`;
+  const fcLine = P.forecast_cost ? `<line x1="${L}" x2="${W - R}" y1="${yc(P.forecast_cost)}" y2="${yc(P.forecast_cost)}" stroke="${C.cost}" stroke-dasharray="2 4" opacity=".7" /><text x="${W - R}" y="${yc(P.forecast_cost) + 11}" text-anchor="end" font-size="10" fill="${C.cost}">forecast cost ${fmtK(P.forecast_cost)}</text>` : '';
+  const xl = pts.map((p, i) => (n > 14 && i % 2) ? '' : `<text x="${x(i) + bw / 2}" y="${H - B + 14}" text-anchor="middle" font-size="10" fill="#6B7280">${lbl(p.period, i)}</text>`).join('');
+  const dot = todayIdx >= 0 ? `<circle cx="${x(todayIdx) + bw / 2}" cy="${yc(pts[todayIdx].cum)}" r="4.5" fill="${C.earned}" stroke="#fff" stroke-width="2" /><text x="${x(todayIdx) + bw / 2 - 8}" y="${yc(pts[todayIdx].cum) - 12}" text-anchor="end" font-size="11" font-weight="600" fill="${C.today}">${pct(P.pct_complete)} · ${fmtK(P.earned)}</text>` : '';
+  const leg = [[C.earned, 'rect', 'earned / month'], [C.fcast, 'rect', 'S-curve forecast'], ...(P.profile ? [[C.profile, 'rect', 'PM profile']] : []), [C.earned, 'line', 'earned cumulative'], [C.cost, 'line', 'cost cumulative'], [C.claimed, 'line', 'claimed cumulative']];
+  let lx = 0, ly = 0; const legend = leg.map(([c, k, t]) => { const w = (k === 'rect' ? 14 : 22) + t.length * 6 + 14; if (lx + w > iw && lx > 0) { lx = 0; ly += 16; } const h = `<g transform="translate(${lx},${ly})">${k === 'rect' ? `<rect width="10" height="10" rx="2" fill="${c}"/>` : `<line x1="0" x2="18" y1="5" y2="5" stroke="${c}" stroke-width="2.5"/>`}<text x="${k === 'rect' ? 14 : 22}" y="9" font-size="11" fill="#374151">${t}</text></g>`; lx += w; return h; }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block" role="img" aria-label="S-curve: earned revenue, cost and claimed to date, with the forecast to practical completion">
+    <rect x="${split}" y="${T}" width="${Math.max(0, W - R - split)}" height="${ih}" fill="#F8FAFC" />${grid}${contractLine}${fcLine}${bars}
+    ${seg(pastPts, 0, 'cost', C.cost, false)}${seg(futPts, 0, 'cost', C.cost, true, 2)}
+    ${seg(pastPts, 0, 'claimed', C.claimed, false)}
+    ${seg(pastPts, 0, 'cum', C.earned, false, 3)}${seg(futPts, 0, 'cum', C.earned, true, 2.5)}${P.profile ? seg(futPts, 0, 'cumP', C.profile, true, 2.5) : ''}${dot}
+    <text x="${split + 6}" y="${T + 12}" font-size="10" fill="#6B7280">forecast →</text>${xl}
+    <g transform="translate(${L},${H - 32})">${legend}</g></svg>`;
 }
 
 async function viewTimesheet(q) {

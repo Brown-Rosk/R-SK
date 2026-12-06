@@ -169,6 +169,7 @@ function seed(db) {
     db.prepare("UPDATE projects SET discipline = 'mechanical' WHERE number IN ('26-0438')").run();
     db.prepare("UPDATE projects SET discipline = 'electrical' WHERE number IN ('26-0449')").run();
     require('./seed-people').seedPeople(db);
+    require('./seed-forecast').seedForecast(db);
     require('./seed-reviews').seedReviews(db);
     db.prepare("INSERT INTO audit_log (user_id, branch_id, action, detail) VALUES (NULL, ?, 'seed', 'Sample data loaded')").run(B.VIC);
     db.exec('COMMIT');
