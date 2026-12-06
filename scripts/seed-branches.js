@@ -100,15 +100,16 @@ function makeProject(db, branchId, users, spec) {
   const claim = db.prepare('INSERT INTO claims (project_id, number, period_end, status, serve_by, served_at, certified_at, certified_amt, drafted_by, approved_by, payment_due) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
   const line = db.prepare('INSERT INTO claim_lines (claim_id, kind, ref_id, description, contract_amt, prev_claimed, this_claim, sort) VALUES (?,?,?,?,?,?,?,?)');
   const periods = []; let pe = eom(start);
-  while (pe < new Date('2026-10-01T00:00:00Z')) { periods.push(pe); pe = eom(addM(pe, 1)); }
+  const lastPE = eom(addM(TODAY, -1)); // claims run monthly up to the last month end; that one is served and awaiting certification
+  while (pe <= lastPE) { periods.push(pe); pe = new Date(Date.UTC(pe.getUTCFullYear(), pe.getUTCMonth() + 2, 0)); }
   const lineProgress = sovRows.map((s, i) => { const lo = i / sovRows.length * 0.9, span = 0.45; return (p) => s.code === 'A1' ? Math.min(1, p * 3) : Math.max(0, Math.min(1, (p - lo) / span)); });
   const totalMonths = spec.months; const prevCum = sovRows.map(() => 0); const prevVo = new Map(); let prevCert = 0; let prevCumTotal = 0;
   periods.forEach((pend, i) => {
     const monthsIn = (pend - start) / (86400000 * 30.4); const p = Math.min(1, Math.min(pct, monthsIn / totalMonths * (pct / Math.max(0.05, Math.min(1, ((TODAY - start) / (86400000 * 30.4)) / totalMonths)))) * claimBias);
     const isLast = i === periods.length - 1;
     const served = new Date(Date.UTC(pend.getUTCFullYear(), pend.getUTCMonth() + 1, 4)); const cert = new Date(served); cert.setUTCDate(cert.getUTCDate() + 18);
-    const status = isLast ? 'served' : 'certified';
-    const cid = Number(claim.run(pid, i + 1, iso(pend), status, iso(served), iso(served), status === 'certified' ? iso(cert) : null, null, pmId, users.bm, iso(cert)).lastInsertRowid);
+    const status = isLast ? (served <= TODAY ? 'served' : 'internal_review') : 'certified';
+    const cid = Number(claim.run(pid, i + 1, iso(pend), status, iso(served), status === 'internal_review' ? null : iso(served), status === 'certified' ? iso(cert) : null, null, pmId, status === 'internal_review' ? null : users.bm, status === 'internal_review' ? null : iso(cert)).lastInsertRowid);
     let cumTotal = 0;
     sovRows.forEach((s, k) => { const cum = r100(s.amt * lineProgress[k](p)); const t = Math.max(0, cum - prevCum[k]); line.run(cid, 'base', s.id, `${s.code} ${s.desc}`, s.amt, prevCum[k], t, k); prevCum[k] += t; cumTotal += prevCum[k]; });
     approvedVos.filter(v => v.appAt <= pend).forEach((v, k) => { const prev = prevVo.get(v.id) || 0; const t = v.amt - prev; line.run(cid, 'variation', v.id, `VO-${String(v.n).padStart(3, '0')} ${v.title}`, v.amt, prev, t, 1000 + k); prevVo.set(v.id, v.amt); cumTotal += v.amt; });
@@ -117,9 +118,9 @@ function makeProject(db, branchId, users, spec) {
     if (status === 'certified') { const certAmt = r0(amountExGst * (rnd() < 0.15 ? between(0.9, 0.99) : 1)); db.prepare('UPDATE claims SET certified_amt = ? WHERE id = ?').run(certAmt, cid); prevCert += certAmt; }
     prevCumTotal = cumTotal;
   });
-  // current draft claim (period ending 31 Oct 2026 → serve by 5 Nov) if the last served one was September or earlier
-  if (!periods.length || iso(periods[periods.length - 1]) < '2026-10-31') {
-    const cid = Number(claim.run(pid, periods.length + 1, iso(eom(addM(TODAY, -1))), rnd() < 0.35 ? 'internal_review' : 'draft', iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth(), 5))) >= iso(TODAY) ? iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth(), 5))) : iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() + 1, 5))), null, null, null, pmId, null, null).lastInsertRowid);
+  // about a third of jobs already have this month's claim in draft (PMs build it up through the month)
+  if (!periods.length || rnd() < 0.35) {
+    const cid = Number(claim.run(pid, periods.length + 1, iso(eom(TODAY)), 'draft', iso(new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() + 1, 5))), null, null, null, pmId, null, null).lastInsertRowid);
     sovRows.forEach((s, k) => { const target = r100(s.amt * lineProgress[k](pct)); line.run(cid, 'base', s.id, `${s.code} ${s.desc}`, s.amt, prevCum[k], Math.max(0, target - prevCum[k]), k); });
     approvedVos.forEach((v, k) => { const prev = prevVo.get(v.id) || 0; line.run(cid, 'variation', v.id, `VO-${String(v.n).padStart(3, '0')} ${v.title}`, v.amt, prev, v.amt - prev, 1000 + k); });
   }
