@@ -257,7 +257,19 @@ module.exports = (r) => {
       projects.filter(p => p.summary.tender_margin_pct != null && p.summary.forecast_margin_pct != null && p.summary.forecast_margin_pct < p.summary.tender_margin_pct - 0.02)
         .forEach(p => generated.push({ tag: 'Margin', severity: 'high', text: `Forecast margin ${(p.summary.forecast_margin_pct * 100).toFixed(1)}% against ${(p.summary.tender_margin_pct * 100).toFixed(1)}% at tender`, link: `#/projects/${p.id}`, project_number: p.number }));
       if (['supervisor', 'pm', 'branch_manager'].includes(ctx.role)) { const ts = ctx.db.prepare(`SELECT COUNT(*) n, COUNT(DISTINCT user_id) people FROM timesheet_entries WHERE status = 'submitted' AND project_id IN (${inList})`).get(...ids); if (ts.n) generated.push({ tag: 'Timesheets', severity: 'info', text: `${ts.n} timesheet entries from ${ts.people} people waiting for approval`, link: '#/approvals', project_number: '' }); }
+      // Licences: anyone on my jobs with a licence expired or expiring within 60 days
+      const lic = ctx.db.prepare(`SELECT l.type, l.expires_on, u.name, u.id uid FROM licences l JOIN users u ON u.id = l.user_id WHERE u.active = 1 AND l.expires_on IS NOT NULL AND l.expires_on <= date('now', '+60 days')
+        AND u.id IN (SELECT user_id FROM project_access WHERE project_id IN (${inList})) ORDER BY l.expires_on`).all(...ids);
+      const today = new Date().toISOString().slice(0, 10); const expired = lic.filter(l => l.expires_on < today), soon = lic.filter(l => l.expires_on >= today);
+      expired.slice(0, 3).forEach(l => generated.push({ tag: 'Expired', severity: 'high', text: `${l.name} — ${l.type} expired ${l.expires_on}`, link: '#/licences', project_number: '' }));
+      if (expired.length > 3) generated.push({ tag: `${expired.length - 3} more`, severity: 'high', text: `${expired.length - 3} other expired licences on your jobs`, link: '#/licences', project_number: '' });
+      if (soon.length) generated.push({ tag: 'Licences', severity: 'warn', text: `${soon.length} licence${soon.length === 1 ? '' : 's'} expiring within 60 days — ${soon.slice(0, 2).map(l => `${l.name.split(' ')[0]} (${l.type.split(' (')[0]}, ${l.expires_on})`).join(', ')}${soon.length > 2 ? '…' : ''}`, link: '#/licences', project_number: '' });
+      // SWMS: required sign-offs outstanding across my jobs
+      const sw = ctx.db.prepare(`SELECT COUNT(*) n FROM swms s JOIN project_access pa ON pa.project_id = s.project_id JOIN users u ON u.id = pa.user_id WHERE s.active = 1 AND s.required = 1 AND u.active = 1 AND s.project_id IN (${inList})
+        AND NOT EXISTS (SELECT 1 FROM swms_signoffs g WHERE g.swms_id = s.id AND g.user_id = pa.user_id AND g.version = s.version)`).get(...ids).n;
+      if (sw) generated.push({ tag: 'SWMS', severity: 'warn', text: `${sw} SWMS sign-off${sw === 1 ? '' : 's'} outstanding across your jobs`, link: '#/projects', project_number: '' });
     }
+    const rank = { high: 0, warn: 1, info: 2 }; generated.sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3));
     return { totals: tot, projects, attention: [...generated, ...attention] };
   });
 };

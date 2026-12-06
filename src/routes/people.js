@@ -121,6 +121,7 @@ module.exports = (r) => {
     const pid = Number(ctx.body.project_id);
     A.loadProject(ctx, pid); // must be a job they can see
     if (ctx.db.prepare("SELECT 1 FROM timesheet_entries WHERE user_id = ? AND end_time IS NULL AND status = 'open'").get(ctx.user.id)) throw new HttpError(409, 'Already signed in — sign out first');
+    const unsigned = require('./field').unsignedFor(ctx.db, ctx.user.id, pid); if (unsigned.length) { const e = new HttpError(409, `Sign the SWMS first: ${unsigned.map(u => u.title).join(', ')}`); e.data = { swms: unsigned }; throw e; }
     const info = ctx.db.prepare('INSERT INTO timesheet_entries (user_id, project_id, cost_code, work_date, start_time, notes) VALUES (?,?,?,?,?,?)').run(ctx.user.id, pid, ctx.body.cost_code || null, ctx.body.date || today(ctx), ctx.body.time || nowHM(ctx), ctx.body.notes || null);
     A.audit(ctx, 'timesheet.clock_in', 'timesheet', Number(info.lastInsertRowid), { project_id: pid });
     return { ok: true, id: Number(info.lastInsertRowid) };

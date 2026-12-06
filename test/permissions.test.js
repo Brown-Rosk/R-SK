@@ -352,3 +352,39 @@ test('forecast spread: S-curve by default, PM profile overrides, both sum to rem
   await call(jb, `/api/projects/${job.id}/revenue-profile`, 'PUT', { profile: null });
   assert.equal((await call(jb, '/api/reports/forecast?months=12')).body.rows.find(r => r.id === job.id).method, 's-curve');
 });
+
+test('field portal: SWMS gate, weekly grid, licences and expiry alerts', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const pid = 1; // Monash Health, VIC
+  const crew = (await call(jb, '/api/attendance')).body.projects.find(p => p.id === pid).people.find(x => !x.visitor);
+  const staff = (await call(jb, '/api/staff')).body; const worker = staff.find(u => u.id === crew.id);
+  const w = await login(worker.email); await enter(w, 1);
+  // manager issues a required SWMS → worker cannot clock in or save hours until signed
+  const sw = (await call(jb, `/api/projects/${pid}/swms`, 'POST', { title: 'Test SWMS', version: '1', summary: 'x', required: true })).body; assert.ok(sw.id);
+  const ci = await call(w, '/api/timesheets/clock-in', 'POST', { project_id: pid }); assert.equal(ci.status, 409); assert.ok(ci.body.swms || /SWMS/.test(ci.body.error));
+  const wk = (await call(w, '/api/timesheets/week')).body; const day = wk.days[1];
+  assert.equal((await call(w, '/api/timesheets/week', 'PUT', { week: wk.week_start, rows: [{ project_id: pid, hours: { [day]: 7.6 } }] })).status, 409);
+  // wrong name rejected, exact name accepted
+  assert.equal((await call(w, `/api/swms/${sw.id}/sign`, 'POST', { acknowledged: true, signed_name: 'Someone Else' })).status, 400);
+  assert.equal((await call(w, `/api/swms/${sw.id}/sign`, 'POST', { acknowledged: true, signed_name: worker.name })).status, 200);
+  const mine = (await call(w, '/api/me/swms')).body; assert.ok(mine.swms.find(s => s.id === sw.id).signed_at);
+  // grid saves and costs the hours; locked after submit
+  const save = (await call(w, '/api/timesheets/week', 'PUT', { week: wk.week_start, rows: [{ project_id: pid, hours: { [day]: 7.6, [wk.days[2]]: 8 } }] })).body; assert.equal(save.saved, 2);
+  const wk2 = (await call(w, '/api/timesheets/week')).body; assert.ok(Math.abs(wk2.rows.find(r => r.project_id === pid).hours[day] - 7.6) < 0.01); assert.ok(wk2.week_hours >= 15.6);
+  // new SWMS version requires re-signing
+  await call(jb, `/api/swms/${sw.id}`, 'PATCH', { version: '2' });
+  assert.equal((await call(w, '/api/timesheets/clock-in', 'POST', { project_id: pid })).status, 409);
+  await call(jb, `/api/swms/${sw.id}`, 'PATCH', { active: false });
+  // licences: worker uploads, 39-day expiry → expiring; manager sees it in register and on dashboard; verify locks it
+  const soon = new Date(Date.now() + 39 * 86400000).toISOString().slice(0, 10);
+  const lic = (await call(w, '/api/licences', 'POST', { type: 'White Card (CPCCWHS1001)', number: 'WC1', expires_on: soon, file: { name: 'card.png', mime: 'image/png', data: Buffer.from('fakepng').toString('base64') } })).body;
+  assert.equal(lic.status, 'expiring'); assert.equal(lic.files.length, 1);
+  const alerts = (await call(w, '/api/me/alerts')).body.alerts; assert.ok(alerts.some(a => a.kind === 'licence'));
+  const reg = (await call(jb, '/api/licences')).body; assert.ok(reg.licences.find(l => l.id === lic.id)); assert.ok(reg.summary.expiring >= 1);
+  const dash = (await call(jb, '/api/dashboard')).body; assert.ok(dash.attention.some(a => a.tag === 'Licences'));
+  assert.equal((await call(jb, `/api/licences/${lic.id}`, 'PATCH', { verified: true })).body.verified_at != null, true);
+  assert.equal((await call(w, `/api/licences/${lic.id}`, 'PATCH', { number: 'WC2' })).status, 409);   // verified → worker can't edit
+  // a PM on another branch's job cannot see this file
+  const other = await login('marcus.delaney@harbourlinehydraulics.com.au');
+  assert.equal((await call(other, `/api/files/${lic.files[0].id}`)).status, 404);
+});

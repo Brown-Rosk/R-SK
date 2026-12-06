@@ -163,7 +163,17 @@ function migrate(d) {
   ensureColumn(d, 'cost_codes', 'note', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_at', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_by', 'INTEGER');
-  ensureColumn(d, 'projects', 'revenue_profile', 'TEXT');   // PM-typed monthly spread of remaining revenue: {"2027-01": 376000, ...}
+  ensureColumn(d, 'projects', 'revenue_profile', 'TEXT');
+  d.exec(`CREATE TABLE IF NOT EXISTS swms (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, version TEXT NOT NULL DEFAULT '1',
+    summary TEXT, required INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE TABLE IF NOT EXISTS swms_signoffs (
+    id INTEGER PRIMARY KEY, swms_id INTEGER NOT NULL REFERENCES swms(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id), version TEXT NOT NULL,
+    signed_name TEXT NOT NULL, signed_at TEXT NOT NULL, user_agent TEXT, UNIQUE (swms_id, user_id, version));
+  CREATE TABLE IF NOT EXISTS licences (
+    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), user_id INTEGER NOT NULL REFERENCES users(id), type TEXT NOT NULL, number TEXT, issuer TEXT,
+    issued_on TEXT, expires_on TEXT, notes TEXT, verified_by INTEGER REFERENCES users(id), verified_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE INDEX IF NOT EXISTS lic_user ON licences(user_id); CREATE INDEX IF NOT EXISTS lic_exp ON licences(expires_on);`);   // PM-typed monthly spread of remaining revenue: {"2027-01": 376000, ...}
   // Monthly cost review snapshots: what the forecast was at each period end — the basis for WIP and margin movement.
   d.exec(`CREATE TABLE IF NOT EXISTS cost_reviews (
     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, period TEXT NOT NULL,
