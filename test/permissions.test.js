@@ -337,3 +337,18 @@ test('reports: monthly ties to reviews, quarterly sums its months, forecast spre
   const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
   assert.equal((await call(jb, '/api/reports/monthly')).status, 200);
 });
+
+test('forecast spread: S-curve by default, PM profile overrides, both sum to remaining revenue', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const f1 = (await call(jb, '/api/reports/forecast?months=12')).body; const job = f1.rows.find(r => r.months_left > 3 && r.remaining_revenue > 0);
+  assert.equal(job.method, 's-curve');
+  const P = (await call(jb, `/api/projects/${job.id}/revenue-profile`)).body;
+  assert.ok(Math.abs(P.months.reduce((t, m) => t + m.auto, 0) - P.remaining_revenue) < 1);          // curve sums to remaining
+  const first = P.months[0].period;
+  assert.equal((await call(jb, `/api/projects/${job.id}/revenue-profile`, 'PUT', { profile: { [first]: 300000, [P.months[1].period]: 100000 } })).status, 200);
+  const f2 = (await call(jb, '/api/reports/forecast?months=12')).body; const j2 = f2.rows.find(r => r.id === job.id);
+  assert.equal(j2.method, 'profile'); assert.ok(Math.abs(j2.by_month[0].revenue - 0.75 * job.remaining_revenue) < 1);           // scaled 3:1
+  assert.ok(Math.abs(j2.by_month.reduce((t, m) => t + m.revenue, 0) + j2.beyond_revenue - job.remaining_revenue) < 1);
+  await call(jb, `/api/projects/${job.id}/revenue-profile`, 'PUT', { profile: null });
+  assert.equal((await call(jb, '/api/reports/forecast?months=12')).body.rows.find(r => r.id === job.id).method, 's-curve');
+});

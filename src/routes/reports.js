@@ -95,18 +95,44 @@ function quarterly(ctx, q) {
   return { quarter: q, months: reports.map(r => ({ period: r.period, label: r.period_label, totals: r.totals })), rows, branches: groupByBranch(rows), totals: sum(rows), as_at: monthEnd(months[2]) };
 }
 
-// Forward view: remaining revenue and cost on secured work, spread evenly from next month to each job's practical completion.
+// How a job's remaining revenue lands month by month.
+//  - profile: the PM typed amounts per month (cost follows the same shape)
+//  - s-curve: cumulative S(x) = x − sin(2πx)/2π over the job's life; we find where the job sits on the curve from its
+//             real % complete (not elapsed time) and lay the rest of the curve over the calendar months to PC
+//  - even:    flat spread (no PC date, or PC already passed)
+const S = (x) => x - Math.sin(2 * Math.PI * x) / (2 * Math.PI);
+function invS(y) { let lo = 0, hi = 1; for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (S(mid) < y) lo = mid; else hi = mid; } return (lo + hi) / 2; }
+function spread(p, remRev, remCost, pctComplete, fromPeriod, horizon) {
+  const months = Array.from({ length: horizon }, (_, i) => addMonths(fromPeriod, i));
+  let prof = null; try { prof = p.revenue_profile ? JSON.parse(p.revenue_profile) : null; } catch (e) { prof = null; }
+  const pc = p.pc_date ? p.pc_date.slice(0, 7) : null; let left = pc ? monthsBetween(fromPeriod, pc) + 1 : 1; if (left < 1) left = 1;
+  const allMonths = Array.from({ length: Math.max(left, horizon) }, (_, i) => addMonths(fromPeriod, i));
+  let weights, method;
+  if (prof && Object.keys(prof).length && remRev > 0) {
+    method = 'profile'; const tot = Object.values(prof).reduce((t, v) => t + (Number(v) || 0), 0) || 1;
+    weights = allMonths.map(m => (Number(prof[m]) || 0) / tot);
+    const beyondProfile = Object.entries(prof).filter(([m]) => !allMonths.includes(m) && m > fromPeriod).reduce((t, [, v]) => t + (Number(v) || 0), 0) / tot;
+    weights.beyond = beyondProfile;
+  } else if (pc && left > 1 && pctComplete > 0 && pctComplete < 1) {
+    method = 's-curve'; const x0 = invS(pctComplete); const steps = []; const base0 = S(x0);
+    for (let i = 1; i <= left; i++) steps.push(S(x0 + (1 - x0) * i / left) - S(x0 + (1 - x0) * (i - 1) / left));
+    const tot = 1 - base0; weights = allMonths.map((m, i) => i < left ? steps[i] / tot : 0);
+  } else { method = 'even'; weights = allMonths.map((m, i) => i < left ? 1 / left : 0); }
+  const byMonth = months.map((m, i) => ({ period: m, revenue: r2(remRev * (weights[i] || 0)), cost: r2(remCost * (weights[i] || 0)), gp: r2((remRev - remCost) * (weights[i] || 0)) }));
+  return { method, by_month: byMonth, months_left: left, all: allMonths.map((m, i) => ({ period: m, weight: weights[i] || 0, revenue: r2(remRev * (weights[i] || 0)) })) };
+}
+module.exports.spread = spread;
+
+// Forward view: remaining revenue and cost on secured work, laid over the months to each job's practical completion.
 function forecast(ctx, fromPeriod, n = 3) {
   const projects = scopeProjects(ctx, false); const months = Array.from({ length: n }, (_, i) => addMonths(fromPeriod, i));
   const rows = projects.map(p => {
     const s = projectSummary(ctx.db, p); const f = s.cost.forecast || 0; const pct = f > 0 ? Math.min(1, s.cost.actual / f) : 0; const earned = s.contract_total * pct;
     const remRev = Math.max(0, s.contract_total - earned); const remCost = Math.max(0, f - s.cost.actual);
-    const pc = p.pc_date ? p.pc_date.slice(0, 7) : null; let left = pc ? monthsBetween(fromPeriod, pc) + 1 : n; if (left < 1) left = 1; // overdue → all next month
-    const perRev = remRev / left, perCost = remCost / left;
-    const byMonth = months.map((m, i) => i < left ? { period: m, revenue: r2(perRev), cost: r2(perCost), gp: r2(perRev - perCost) } : { period: m, revenue: 0, cost: 0, gp: 0 });
+    const sp = spread(p, remRev, remCost, pct, fromPeriod, n); const left = sp.months_left; const byMonth = sp.by_month;
     const inWindow = byMonth.reduce((t, x) => ({ revenue: t.revenue + x.revenue, cost: t.cost + x.cost }), { revenue: 0, cost: 0 });
     const retention = Math.min(p.retention_cap_pct * s.contract_total, p.retention_pct * s.contract_total);
-    return { id: p.id, number: p.number, name: p.name, branch_code: p.branch_code, branch_name: p.branch_name, discipline: p.discipline, pm: p.lead_pm_name, pc_date: p.pc_date, months_left: left,
+    return { id: p.id, number: p.number, name: p.name, branch_code: p.branch_code, branch_name: p.branch_name, discipline: p.discipline, pm: p.lead_pm_name, pc_date: p.pc_date, months_left: left, method: sp.method,
       contract_total: s.contract_total, earned, remaining_revenue: remRev, remaining_cost: remCost, remaining_gp: remRev - remCost, forecast_margin_pct: s.forecast_margin_pct, unreviewed: s.cost.unreviewed, last_review: s.last_review ? s.last_review.period : null,
       by_month: byMonth, window_revenue: r2(inWindow.revenue), window_cost: r2(inWindow.cost), window_gp: r2(inWindow.revenue - inWindow.cost), beyond_revenue: r2(remRev - inWindow.revenue), beyond_cost: r2(remCost - inWindow.cost),
       completes_in_window: left <= n, retention_release: left <= n ? retention : 0, open_vo_amt: s.open_vo_amt, open_vo_n: s.open_vo_n };
@@ -117,7 +143,7 @@ function forecast(ctx, fromPeriod, n = 3) {
   const byBranch = {}; rows.forEach(r => { (byBranch[r.branch_code] = byBranch[r.branch_code] || { branch_code: r.branch_code, branch_name: r.branch_name, rows: [] }).rows.push(r); });
   return { from: fromPeriod, months, quarter: quarterOf(fromPeriod), rows, month_totals: monthTotals, totals: tot,
     branches: Object.values(byBranch).map(b => ({ ...b, totals: b.rows.reduce((t, r) => ({ revenue: t.revenue + r.window_revenue, cost: t.cost + r.window_cost, gp: t.gp + r.window_gp }), { revenue: 0, cost: 0, gp: 0 }) })),
-    method: 'Secured work only. Remaining revenue = contract (incl. approved VOs) − earned to date; remaining cost = forecast final − actual to date; both spread evenly over the months to each job\'s practical completion (overdue jobs land next month). Open variations and tenders are listed but not counted.' };
+    method: 'Secured work only. Remaining revenue = contract (incl. approved VOs) − earned to date; remaining cost = forecast final − actual to date. Each job is laid over the months to its practical completion on an S-curve positioned at its real % complete, unless the PM has typed a monthly profile (tagged "PM profile"); jobs with no PC date or already past it spread evenly / land next month. Open variations and tenders are listed but not counted.' };
 }
 
 module.exports = (r) => {
@@ -125,6 +151,23 @@ module.exports = (r) => {
   r.get('/api/reports/monthly', (ctx) => { guard(ctx); const period = /^\d{4}-\d{2}$/.test(ctx.query.period || '') ? ctx.query.period : addMonths(thisPeriod(), -1); return monthly(ctx, period); });
   r.get('/api/reports/quarterly', (ctx) => { guard(ctx); const q = ctx.query.q || quarterOf(addMonths(thisPeriod(), -1)); return quarterly(ctx, q); });
   r.get('/api/reports/forecast', (ctx) => { guard(ctx); const from = /^\d{4}-\d{2}$/.test(ctx.query.from || '') ? ctx.query.from : addMonths(thisPeriod(), 1); const n = Math.min(12, Math.max(1, Number(ctx.query.months) || 3)); return forecast(ctx, from, n); });
+  // Per-job revenue profile: what the S-curve proposes for the months to PC, and the PM's override if any.
+  r.get('/api/projects/:id/revenue-profile', A.requireBranch, (ctx) => {
+    const p = A.loadProject(ctx, ctx.params.id); const s = projectSummary(ctx.db, p); const f = s.cost.forecast || 0; const pct = f > 0 ? Math.min(1, s.cost.actual / f) : 0; const earned = s.contract_total * pct;
+    const remRev = Math.max(0, s.contract_total - earned), remCost = Math.max(0, f - s.cost.actual); const from = addMonths(thisPeriod(), 1);
+    const auto = spread({ ...p, revenue_profile: null }, remRev, remCost, pct, from, 1); const cur = spread(p, remRev, remCost, pct, from, 1);
+    return { from, remaining_revenue: remRev, remaining_cost: remCost, pct_complete: pct, pc_date: p.pc_date, method: cur.method, auto_method: auto.method, months: auto.all.map((m, i) => ({ period: m.period, auto: m.revenue, current: cur.all[i] ? cur.all[i].revenue : 0 })), profile: p.revenue_profile ? JSON.parse(p.revenue_profile) : null };
+  });
+  r.put('/api/projects/:id/revenue-profile', A.requireBranch, (ctx) => {
+    const p = A.loadProject(ctx, ctx.params.id); A.requireWrite(ctx, p);
+    if (ctx.body.profile == null) { ctx.db.prepare('UPDATE projects SET revenue_profile = NULL WHERE id = ?').run(p.id); A.audit(ctx, 'project.profile', 'project', p.id, { reset: true }); return { ok: true, method: 'auto' }; }
+    const clean = {}; for (const [k, v] of Object.entries(ctx.body.profile)) if (/^\d{4}-\d{2}$/.test(k) && Number(v) > 0) clean[k] = Math.round(Number(v));
+    if (!Object.keys(clean).length) throw new HttpError(400, 'Enter at least one month');
+    ctx.db.prepare('UPDATE projects SET revenue_profile = ? WHERE id = ?').run(JSON.stringify(clean), p.id);
+    A.audit(ctx, 'project.profile', 'project', p.id, { months: Object.keys(clean).length, total: Object.values(clean).reduce((a, b) => a + b, 0) });
+    return { ok: true, method: 'profile' };
+  });
+
   // Reviews still outstanding for a period — the "chase list" before a report is final.
   r.get('/api/reports/review-status', (ctx) => { guard(ctx); const period = /^\d{4}-\d{2}$/.test(ctx.query.period || '') ? ctx.query.period : thisPeriod();
     return scopeProjects(ctx, false).map(p => { const rv = ctx.db.prepare('SELECT period, reviewed_at, u.name reviewed_by_name FROM cost_reviews r LEFT JOIN users u ON u.id = r.reviewed_by WHERE r.project_id = ? AND r.period = ?').get(p.id, period); return { id: p.id, number: p.number, name: p.name, branch_code: p.branch_code, pm: p.lead_pm_name, reviewed: !!rv, reviewed_at: rv?.reviewed_at, reviewed_by: rv?.reviewed_by_name }; }); });

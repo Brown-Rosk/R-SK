@@ -163,6 +163,7 @@ function migrate(d) {
   ensureColumn(d, 'cost_codes', 'note', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_at', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_by', 'INTEGER');
+  ensureColumn(d, 'projects', 'revenue_profile', 'TEXT');   // PM-typed monthly spread of remaining revenue: {"2027-01": 376000, ...}
   // Monthly cost review snapshots: what the forecast was at each period end — the basis for WIP and margin movement.
   d.exec(`CREATE TABLE IF NOT EXISTS cost_reviews (
     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, period TEXT NOT NULL,
