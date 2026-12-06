@@ -421,3 +421,14 @@ test('weekly grid: pay classes and leave types cost correctly, sick cert attache
   // leave does not land in job labour cost
   const lab = (await call(jb, '/api/projects/2/labour')).body; assert.ok(lab.totals.approved_cost > 0);
 });
+
+test('financial snapshot is scoped: PM sees own jobs, BM the branch, director the company', async () => {
+  const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
+  const pm = (await call(wade, '/api/fin')).body; assert.equal(pm.scope, 'mine'); assert.ok(pm.jobs >= 1 && pm.jobs < 10);
+  assert.ok(Math.abs(pm.to_date.revenue - pm.to_date.cost - pm.to_date.profit) < 0.01); assert.ok(Math.abs(pm.unearned - (pm.at_completion.revenue - pm.to_date.revenue)) < 1);
+  assert.equal(pm.months.length, 12); assert.ok(pm.projects.every(p => p.unearned >= 0 && p.cost_to_go >= 0));
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const bm = (await call(jb, '/api/fin')).body; assert.equal(bm.scope, 'branch'); assert.ok(bm.jobs >= pm.jobs);
+  const dir = await login('director@premiersg.com.au');
+  const co = (await call(dir, '/api/fin')).body; assert.equal(co.scope, 'company'); assert.ok(co.jobs > bm.jobs);
+});

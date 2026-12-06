@@ -149,6 +149,38 @@ function forecast(ctx, fromPeriod, n = 3) {
 module.exports = (r) => {
   const guard = (ctx) => { A.requireUser(ctx); if (!ctx.company) throw new HttpError(403, 'Choose a company first'); };
   r.get('/api/reports/monthly', (ctx) => { guard(ctx); const period = /^\d{4}-\d{2}$/.test(ctx.query.period || '') ? ctx.query.period : addMonths(thisPeriod(), -1); return monthly(ctx, period); });
+  // Financial snapshot for the dashboards: revenue / expense / profit to date and at completion, unearned revenue,
+  // and each job's start → finish with its forecast laid over the next 12 months. Scoped to what the user can see:
+  // a PM gets their jobs, a Branch Manager the branch, a director in Company view the whole company.
+  r.get('/api/fin', (ctx) => {
+    A.requireUser(ctx); if (!ctx.company) throw new HttpError(403, 'Choose a company first');
+    let projects;
+    if (ctx.branch) { const sc = A.projectScope(ctx); projects = ctx.db.prepare(`SELECT p.*, u.name lead_pm_name, b.code branch_code, b.name branch_name FROM projects p JOIN branches b ON b.id = p.branch_id LEFT JOIN users u ON u.id = p.lead_pm_id WHERE ${sc.sql} AND p.status = 'live' ORDER BY p.start_date, p.number`).all(...sc.params); }
+    else if (ctx.user.is_group_admin || ctx.user.is_platform_admin) projects = ctx.db.prepare(`SELECT p.*, u.name lead_pm_name, b.code branch_code, b.name branch_name FROM projects p JOIN branches b ON b.id = p.branch_id LEFT JOIN users u ON u.id = p.lead_pm_id WHERE b.company_id = ? AND p.status = 'live' ORDER BY p.start_date, p.number`).all(ctx.company.id);
+    else throw new HttpError(403, 'Choose a branch first');
+    const from = addMonths(thisPeriod(), 1); const N = 12; const months = Array.from({ length: N }, (_, i) => addMonths(from, i)); const today = new Date().toISOString().slice(0, 10);
+    const monthTot = months.map(m => ({ period: m, revenue: 0, cost: 0, gp: 0 })); let beyond = { revenue: 0, cost: 0, gp: 0 };
+    const rows = projects.map(p => {
+      const s = projectSummary(ctx.db, p); const f = s.cost.forecast || 0; const pct = f > 0 ? Math.min(1, s.cost.actual / f) : 0; const earned = s.contract_total * pct;
+      const remRev = Math.max(0, s.contract_total - earned), remCost = Math.max(0, f - s.cost.actual);
+      const sp = spread(p, remRev, remCost, pct, from, N); let inWin = { revenue: 0, cost: 0 };
+      sp.by_month.forEach((x, i) => { monthTot[i].revenue += x.revenue; monthTot[i].cost += x.cost; monthTot[i].gp += x.gp; inWin.revenue += x.revenue; inWin.cost += x.cost; });
+      beyond.revenue += remRev - inWin.revenue; beyond.cost += remCost - inWin.cost; beyond.gp += (remRev - inWin.revenue) - (remCost - inWin.cost);
+      const t0 = p.start_date ? Date.parse(p.start_date) : null, t1 = p.pc_date ? Date.parse(p.pc_date) : null; const now = Date.now();
+      const timePct = t0 && t1 && t1 > t0 ? Math.max(0, Math.min(1, (now - t0) / (t1 - t0))) : null;
+      return { id: p.id, number: p.number, name: p.name, branch_code: p.branch_code, pm: p.lead_pm_name, start_date: p.start_date, pc_date: p.pc_date, pct_complete: pct, time_pct: timePct,
+        contract: s.contract_total, earned, claimed: s.claimed, actual: s.cost.actual, forecast_cost: f, unearned: remRev, cost_to_go: remCost, profit_to_go: remRev - remCost, profit_to_date: earned - s.cost.actual,
+        forecast_margin_pct: s.forecast_margin_pct, months_left: sp.months_left, method: sp.method, overdue: !!(t1 && t1 < now && pct < 1), behind: timePct != null && timePct - pct > 0.2 };
+    });
+    const sum = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
+    const toDate = { revenue: sum('earned'), cost: sum('actual'), claimed: sum('claimed') }; toDate.profit = toDate.revenue - toDate.cost;
+    const atPC = { revenue: sum('contract'), cost: sum('forecast_cost') }; atPC.profit = atPC.revenue - atPC.cost;
+    const starts = rows.map(r => r.start_date).filter(Boolean).sort(); const ends = rows.map(r => r.pc_date).filter(Boolean).sort();
+    return { today, from, months: monthTot.map(m => ({ ...m, revenue: r2(m.revenue), cost: r2(m.cost), gp: r2(m.gp) })), beyond: { revenue: r2(beyond.revenue), cost: r2(beyond.cost), gp: r2(beyond.gp) },
+      to_date: toDate, at_completion: atPC, unearned: sum('unearned'), cost_to_go: sum('cost_to_go'), profit_to_go: sum('profit_to_go'), wip: toDate.revenue - toDate.claimed,
+      range: { start: starts[0] || today, end: ends[ends.length - 1] || today }, jobs: rows.length, behind: rows.filter(r => r.behind || r.overdue).length, projects: rows,
+      scope: ctx.branch ? (A.seesWholeBranch(ctx) ? 'branch' : 'mine') : 'company' };
+  });
   r.get('/api/reports/quarterly', (ctx) => { guard(ctx); const q = ctx.query.q || quarterOf(addMonths(thisPeriod(), -1)); return quarterly(ctx, q); });
   r.get('/api/reports/forecast', (ctx) => { guard(ctx); const from = /^\d{4}-\d{2}$/.test(ctx.query.from || '') ? ctx.query.from : addMonths(thisPeriod(), 1); const n = Math.min(12, Math.max(1, Number(ctx.query.months) || 3)); return forecast(ctx, from, n); });
   // Per-job revenue profile: what the S-curve proposes for the months to PC, and the PM's override if any.

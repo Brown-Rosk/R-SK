@@ -3,6 +3,7 @@
 // forecast is actual + CTC, not the static budget-time forecast), and a PM-typed revenue profile on about a third of
 // jobs so the S-curve chart shows the PM override against the automatic curve.
 function seedForecast(db, { now = new Date() } = {}) {
+  const { projectSummary } = require('../src/routes/projects');
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} 16:${pad(10 + (d.getUTCDate() % 45))}:00`;
   const lastME = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)); // last month-end review date
@@ -11,6 +12,17 @@ function seedForecast(db, { now = new Date() } = {}) {
   const setProf = db.prepare('UPDATE projects SET revenue_profile = ? WHERE id = ?');
   let codes = 0, profiles = 0;
   const jobs = db.prepare("SELECT * FROM projects WHERE status = 'live' ORDER BY id").all();
+  // keep earned revenue a touch ahead of what has been claimed (a small positive WIP is the normal state of a job
+  // that is being claimed properly): where the seeded claims run ahead of % complete on cost, bring actual cost up
+  // and cost-to-complete down by the same amount so the forecast final cost is unchanged
+  let aligned = 0;
+  for (const p of jobs) {
+    const s = projectSummary(db, p); const f = s.cost.forecast || 0; if (!f || !s.contract_total) continue;
+    const pct = s.cost.actual / f; const claimedPct = s.claimed / s.contract_total; if (claimedPct <= pct * 1.02 || claimedPct > 0.97) continue;
+    const target = Math.min(0.97, claimedPct * 1.03); const k = (target * f) / s.cost.actual;
+    for (const c of db.prepare('SELECT id, actual, ctc, forecast, budget FROM cost_codes WHERE project_id = ?').all(p.id)) { const fin = c.ctc != null ? c.actual + c.ctc : Math.max(c.forecast || 0, c.budget || 0, c.actual || 0); const na = Math.round((c.actual || 0) * k); db.prepare('UPDATE cost_codes SET actual = ?, ctc = ? WHERE id = ?').run(na, Math.max(0, Math.round(fin - na)), c.id); }
+    aligned++;
+  }
   jobs.forEach((p, idx) => {
     let seed = p.id * 104729 + 17; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     const rows = db.prepare('SELECT * FROM cost_codes WHERE project_id = ? AND ctc IS NULL').all(p.id);
@@ -41,7 +53,7 @@ function seedForecast(db, { now = new Date() } = {}) {
     }
   });
   const claims = backfillClaims(db, now);
-  return { codes, profiles, claims };
+  return { codes, profiles, claims, aligned };
 }
 
 // Jobs whose claim history stops short of the last month-end (the hand-built pilot jobs) get the missing months
