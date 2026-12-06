@@ -92,3 +92,8 @@ Any Docker host works the same way: `docker build -t rosk . && docker run -p 300
 ## Production notes
 
 For a pilot beyond one machine: put it behind HTTPS (any reverse proxy), set a long random `PSG_DB` path on persistent storage, back up the SQLite file nightly (it's one file), and change the seeded passwords or move to SSO first. SQLite is fine for a branch; group-wide concurrent use would move to Postgres — the SQL is standard and the data layer is in one file.
+
+
+## Resetting the demo data
+
+On a demo instance (`ROSK_SEED=demo`), set the environment variable `ROSK_DEMO_RESET` to any new value — today's date works — and redeploy. On start-up RōSK backs the current database up to `data/backups/before-reset-<timestamp>.sqlite`, deletes it and reseeds fresh demo data relative to today. The value is remembered, so the reset runs once; change it again for the next reset. Admin and demo passwords are re-applied from `ROSK_ADMIN_PASSWORD` / `ROSK_DEMO_PASSWORD` as usual.

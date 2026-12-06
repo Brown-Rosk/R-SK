@@ -23,7 +23,24 @@ function buildApp(dbFile) {
   return { router: r, db };
 }
 
+// Demo reset switch: set ROSK_DEMO_RESET to any new value (e.g. a date) and the next start-up backs the database up,
+// deletes it and reseeds fresh demo data. Demo instances only (ROSK_SEED=demo). The value is remembered so it runs once.
+function maybeResetDemo() {
+  const token = process.env.ROSK_DEMO_RESET; if (!token || (process.env.ROSK_SEED || 'demo') !== 'demo') return;
+  const fs = require('node:fs'); const { DB_PATH } = require('./src/db'); const marker = DB_PATH + '.reset-applied';
+  if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').trim() === token) return;
+  if (fs.existsSync(DB_PATH)) {
+    const bdir = path.join(path.dirname(DB_PATH), 'backups'); fs.mkdirSync(bdir, { recursive: true });
+    const keep = path.join(bdir, `before-reset-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`);
+    try { const { DatabaseSync } = require('node:sqlite'); const d = new DatabaseSync(DB_PATH); d.exec(`VACUUM INTO '${keep.replace(/'/g, "''")}'`); d.close(); } catch (e) { console.error('backup before reset failed:', e.message); }
+    for (const f of [DB_PATH, DB_PATH + '-wal', DB_PATH + '-shm']) { try { fs.unlinkSync(f); } catch (e) { /* absent */ } }
+    console.log(`Demo reset (${token}): previous database kept at ${keep}`);
+  }
+  fs.writeFileSync(marker, token);
+}
+
 if (require.main === module) {
+  maybeResetDemo();
   const { router, db } = buildApp();
   const PROD = process.env.NODE_ENV === 'production';
   const users = db.prepare('SELECT COUNT(*) n FROM users').get().n;
