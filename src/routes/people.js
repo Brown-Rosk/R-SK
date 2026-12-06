@@ -73,7 +73,7 @@ function syncLabour(db, projectId) {
   // Put timesheet labour into the first '*labour*' cost code; if none, create one.
   const cc = db.prepare("SELECT id FROM cost_codes WHERE project_id = ? AND name LIKE '%labour%' ORDER BY code LIMIT 1").get(projectId);
   if (cc) db.prepare('UPDATE cost_codes SET actual = ROUND(?, 2) WHERE id = ?').run(total, cc.id); // NOTE: replaces seeded placeholder actuals once real timesheets exist
-  else db.prepare("INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast) VALUES (?, '20', 'Labour (timesheets)', 0, 0, ?, 0)").run(projectId, total);
+  else db.prepare("INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast, category) VALUES (?, '20', 'Labour (timesheets)', 0, 0, ?, 0, 'labour')").run(projectId, total);
 }
 
 module.exports = (r) => {

@@ -140,3 +140,11 @@ textarea.in{height:auto;padding:10px 12px;min-height:80px;resize:vertical}
 .gbar{position:relative;height:16px;background:#F3F4F6;border-radius:4px;overflow:visible}.gbar i{position:absolute;top:2px;height:12px;background:#BFDBFE;border-radius:3px;overflow:hidden}.gbar i b{display:block;height:100%;background:#2563EB}.gbar.behind i{background:#FDE68A}.gbar.behind i b{background:#F59E0B}.gbar.over i{background:#FECACA}.gbar.over i b{background:#C8102E}
 .pos{color:var(--ok)}
 @media (max-width:640px){.fintiles{grid-template-columns:1fr 1fr}.findonut{margin:0 auto}}
+
+/* cost mix */
+.mixwrap{display:flex;flex-direction:column;gap:10px}.mixstack{display:flex;height:18px;border-radius:5px;overflow:hidden;background:#F3F4F6}.mixstack i{display:block;height:100%}.mixkey{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.mixkey i,.mixl i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.mixhead,.mixrow{display:grid;grid-template-columns:200px 1fr 90px 90px 100px;gap:12px;align-items:center}.mixhead{border-bottom:1px solid var(--line);padding-bottom:4px;margin-top:6px}.mixhead .n{text-align:right}.mixrow{padding:6px 0;border-bottom:1px solid var(--line2)}.mixrow:last-child{border-bottom:0}
+.mixl b{display:block;font-size:13px}.mixl .small{display:block}.mixbars{position:relative;height:22px;background:#F8FAFC;border-radius:4px}.mixbars .mb{position:absolute;left:0;top:0;height:100%;border-radius:4px}.mb.bud{height:100%;background:transparent;border-right:2px solid #111827;border-radius:0}.mb.fc{top:4px;height:14px;border:1px solid;border-radius:3px}.mb.act{top:4px;height:14px;border-radius:3px}
+.mixhead .k{display:inline-block;width:14px;height:9px;border-radius:2px;vertical-align:-1px;margin:0 3px 0 6px}.k.act{background:#2563EB}.k.fc{background:#2563EB33;border:1px solid #2563EB}.k.bud{width:2px;height:12px;background:#111827;border-radius:0}
+.mixv{text-align:right}.mixv span{display:block}.mixv b{font-size:13px}select.cat{width:120px;font-size:12px}
+@media (max-width:760px){.mixhead{display:none}.mixrow{grid-template-columns:1fr 1fr;gap:6px}.mixl{grid-column:1/-1}.mixbars{grid-column:1/-1}}

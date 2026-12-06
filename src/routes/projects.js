@@ -1,4 +1,5 @@
 'use strict';
+const Cats = require('../costcats');
 const { HttpError } = require('../http');
 const A = require('../auth');
 
@@ -100,14 +101,14 @@ module.exports = (r) => {
   // Cost codes (budget vs committed vs actual vs forecast). Actuals will come from Sage; editable for now.
   r.put('/api/projects/:id/cost-codes', A.requireBranch, (ctx) => {
     const p = A.loadProject(ctx, ctx.params.id); A.requireWrite(ctx, p);
-    const up = ctx.db.prepare(`INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast, ctc, note, reviewed_at, reviewed_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(project_id, code) DO UPDATE SET name=excluded.name, budget=excluded.budget, committed=excluded.committed,
+    const up = ctx.db.prepare(`INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast, ctc, note, reviewed_at, reviewed_by, category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(project_id, code) DO UPDATE SET name=excluded.name, category=excluded.category, budget=excluded.budget, committed=excluded.committed,
       actual=excluded.actual, forecast=excluded.forecast, ctc=excluded.ctc, note=excluded.note,
       reviewed_at=CASE WHEN excluded.ctc IS NOT cost_codes.ctc THEN excluded.reviewed_at ELSE cost_codes.reviewed_at END,
       reviewed_by=CASE WHEN excluded.ctc IS NOT cost_codes.ctc THEN excluded.reviewed_by ELSE cost_codes.reviewed_by END`);
     const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
     const keep = [];
-    for (const c of ctx.body.cost_codes || []) { if (!c.code) continue; const ctc = c.ctc === '' || c.ctc == null ? null : Math.max(0, +c.ctc || 0); up.run(p.id, String(c.code).trim(), c.name || '', +c.budget || 0, +c.committed || 0, +c.actual || 0, +c.forecast || 0, ctc, c.note || null, now, ctx.user.id); keep.push(String(c.code).trim()); }
+    for (const c of ctx.body.cost_codes || []) { if (!c.code) continue; const ctc = c.ctc === '' || c.ctc == null ? null : Math.max(0, +c.ctc || 0); up.run(p.id, String(c.code).trim(), c.name || '', +c.budget || 0, +c.committed || 0, +c.actual || 0, +c.forecast || 0, ctc, c.note || null, now, ctx.user.id, Cats.normCategory(c.category, c.name, c.code)); keep.push(String(c.code).trim()); }
     if (ctx.body.replace && keep.length) ctx.db.prepare(`DELETE FROM cost_codes WHERE project_id = ? AND code NOT IN (${keep.map(() => '?').join(',')})`).run(p.id, ...keep);
     A.audit(ctx, 'project.cost_codes', 'project', p.id);
     return costCodes(ctx.db, p.id);
@@ -121,7 +122,9 @@ module.exports = (r) => {
     const reviews = ctx.db.prepare('SELECT r.*, u.name reviewed_by_name FROM cost_reviews r LEFT JOIN users u ON u.id = r.reviewed_by WHERE r.project_id = ? ORDER BY r.period DESC').all(p.id).map(r => ({ ...r, lines: undefined }));
     const labour = ctx.db.prepare("SELECT COALESCE(SUM(cost),0) approved, COALESCE(SUM(CASE WHEN status IN ('open','submitted') THEN cost END),0) pending FROM timesheet_entries WHERE project_id = ? AND status = 'approved'").get(p.id);
     const tenderCost = p.tender_margin_pct != null ? p.contract_value * (1 - p.tender_margin_pct) : null;
-    return { project: { id: p.id, number: p.number, name: p.name, contract_value: p.contract_value, tender_margin_pct: p.tender_margin_pct }, summary: s, codes, reviews, labour,
+    const mix = Cats.CATS.map(([k, label]) => { const cs = codes.filter(c => (c.category || 'other') === k); const t = cs.reduce((t, c) => { t.budget += c.budget; t.committed += c.committed; t.actual += c.actual; t.forecast += c.forecast_final; return t; }, { budget: 0, committed: 0, actual: 0, forecast: 0 }); return { category: k, label, codes: cs.length, ...t, ctc: Math.max(0, t.forecast - t.actual) }; }).filter(m => m.codes);
+    const labourMix = mix.find(m => m.category === 'labour'); if (labourMix) labourMix.timesheets = labour.approved;
+    return { project: { id: p.id, number: p.number, name: p.name, contract_value: p.contract_value, tender_margin_pct: p.tender_margin_pct }, summary: s, codes, reviews, labour, mix, categories: Cats.CATS,
       bridge: { tender_revenue: p.contract_value, approved_vo: s.approved_vo, revenue: s.contract_total, tender_cost: tenderCost, budget: s.cost.budget, forecast_cost: s.cost.forecast,
         tender_profit: tenderCost != null ? p.contract_value - tenderCost : null, forecast_profit: s.contract_total - s.cost.forecast } };
   });
@@ -177,20 +180,20 @@ module.exports = (r) => {
   r.post('/api/projects/:id/cost-codes/import', A.requireBranch, (ctx) => {
     const p = A.loadProject(ctx, ctx.params.id); A.requireWrite(ctx, p);
     const rows = parseCsv(String(ctx.body.csv || '')); if (rows.length < 2) throw new HttpError(400, 'CSV needs a header row and at least one line');
-    const hm = headerMap(rows[0], { code: ['code', 'costcode', 'cc', 'account', 'ref'], name: ['name', 'description', 'desc', 'costcodename', 'activity'], budget: ['budget', 'estimate', 'tender', 'original'], committed: ['committed', 'commitments', 'po', 'orders'], actual: ['actual', 'costtodate', 'spent', 'todate', 'incurred'], ctc: ['ctc', 'costtocomplete', 'tocomplete', 'remaining', 'etc'], forecast: ['forecast', 'eac', 'finalcost', 'forecastfinal', 'fcc'] });
+    const hm = headerMap(rows[0], { code: ['code', 'costcode', 'cc', 'account', 'ref'], name: ['name', 'description', 'desc', 'costcodename', 'activity'], budget: ['budget', 'estimate', 'tender', 'original'], committed: ['committed', 'commitments', 'po', 'orders'], actual: ['actual', 'costtodate', 'spent', 'todate', 'incurred'], ctc: ['ctc', 'costtocomplete', 'tocomplete', 'remaining', 'etc'], forecast: ['forecast', 'eac', 'finalcost', 'forecastfinal', 'fcc'], category: ['category', 'type', 'costtype', 'class', 'group', 'kind'] });
     if (hm.code == null) throw new HttpError(400, 'Could not find a cost code column');
     const codes = []; const problems = [];
     rows.slice(1).forEach((r, i) => { const code = String(r[hm.code] || '').trim(); if (!code) return; const g = (k) => hm[k] != null ? num(r[hm[k]]) : null;
-      const row = { code, name: hm.name != null ? String(r[hm.name] || '').trim() : '', budget: g('budget') ?? 0, committed: g('committed') ?? 0, actual: g('actual') ?? 0, ctc: g('ctc'), forecast: g('forecast') ?? 0 };
+      const row = { code, name: hm.name != null ? String(r[hm.name] || '').trim() : '', category: Cats.normCategory(hm.category != null ? r[hm.category] : '', hm.name != null ? r[hm.name] : '', code), budget: g('budget') ?? 0, committed: g('committed') ?? 0, actual: g('actual') ?? 0, ctc: g('ctc'), forecast: g('forecast') ?? 0 };
       if (row.ctc == null && row.forecast && row.forecast >= row.actual) row.ctc = row.forecast - row.actual;
       codes.push(row); });
     const result = { codes, problems, totals: { budget: codes.reduce((t, c) => t + c.budget, 0), actual: codes.reduce((t, c) => t + c.actual, 0), forecast: codes.reduce((t, c) => t + (c.ctc != null ? c.actual + c.ctc : (c.forecast || c.budget)), 0) } };
     if (ctx.body.dry_run) return result;
     const existing = new Map(ctx.db.prepare('SELECT code, name FROM cost_codes WHERE project_id = ?').all(p.id).map(c => [c.code, c.name]));
     const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
-    const up = ctx.db.prepare(`INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast, ctc, reviewed_at, reviewed_by) VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(project_id, code) DO UPDATE SET name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE cost_codes.name END, budget=excluded.budget, committed=excluded.committed, actual=excluded.actual, forecast=excluded.forecast, ctc=excluded.ctc, reviewed_at=excluded.reviewed_at, reviewed_by=excluded.reviewed_by`);
-    for (const c of codes) up.run(p.id, c.code, c.name || existing.get(c.code) || c.code, c.budget, c.committed, c.actual, c.forecast, c.ctc, c.ctc != null ? now : null, c.ctc != null ? ctx.user.id : null);
+    const up = ctx.db.prepare(`INSERT INTO cost_codes (project_id, code, name, budget, committed, actual, forecast, ctc, reviewed_at, reviewed_by, category) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(project_id, code) DO UPDATE SET name=CASE WHEN excluded.name <> '' THEN excluded.name ELSE cost_codes.name END, category=CASE WHEN excluded.category IS NOT NULL THEN excluded.category ELSE cost_codes.category END, budget=excluded.budget, committed=excluded.committed, actual=excluded.actual, forecast=excluded.forecast, ctc=excluded.ctc, reviewed_at=excluded.reviewed_at, reviewed_by=excluded.reviewed_by`);
+    for (const c of codes) up.run(p.id, c.code, c.name || existing.get(c.code) || c.code, c.budget, c.committed, c.actual, c.forecast, c.ctc, c.ctc != null ? now : null, c.ctc != null ? ctx.user.id : null, hm.category != null ? c.category : (existing.has(c.code) ? null : c.category));
     A.audit(ctx, 'project.cost_import', 'project', p.id, { lines: codes.length });
     return { ...result, imported: codes.length };
   });

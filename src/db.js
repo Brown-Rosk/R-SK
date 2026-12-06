@@ -163,6 +163,8 @@ function migrate(d) {
   ensureColumn(d, 'cost_codes', 'note', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_at', 'TEXT');
   ensureColumn(d, 'cost_codes', 'reviewed_by', 'INTEGER');
+  ensureColumn(d, 'cost_codes', 'category', 'TEXT');
+  { const { guessCategory } = require('./costcats'); const u = d.prepare('UPDATE cost_codes SET category = ? WHERE id = ?'); for (const c of d.prepare('SELECT id, code, name FROM cost_codes WHERE category IS NULL').all()) u.run(guessCategory(c.name, c.code), c.id); }
   ensureColumn(d, 'projects', 'revenue_profile', 'TEXT');
   d.exec(`CREATE TABLE IF NOT EXISTS swms (
     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, version TEXT NOT NULL DEFAULT '1',

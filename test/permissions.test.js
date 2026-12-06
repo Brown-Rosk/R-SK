@@ -432,3 +432,16 @@ test('financial snapshot is scoped: PM sees own jobs, BM the branch, director th
   const dir = await login('director@premiersg.com.au');
   const co = (await call(dir, '/api/fin')).body; assert.equal(co.scope, 'company'); assert.ok(co.jobs > bm.jobs);
 });
+
+test('cost codes carry a type; cost mix splits labour vs material', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const R = (await call(jb, '/api/projects/1/cost-report')).body;
+  assert.ok(R.codes.every(c => ['labour', 'material', 'subcontract', 'plant', 'prelims', 'other'].includes(c.category)));
+  assert.ok(R.mix.find(m => m.category === 'labour').forecast > 0 && R.mix.find(m => m.category === 'material').forecast > 0);
+  assert.ok(Math.abs(R.mix.reduce((t, m) => t + m.forecast, 0) - R.summary.cost.forecast) < 1);
+  // CSV import with a Type column, and inference when there is none
+  const csv = 'Code,Description,Type,Budget,Actual,CTC\n70,Crane hire,plant,20000,5000,12000\n71,Sprinkler heads supply,,30000,1000,25000\n72,Site crew wages,,50000,10000,35000';
+  const r = (await call(jb, '/api/projects/1/cost-codes/import', 'POST', { csv })).body; assert.equal(r.imported, 3);
+  const after = (await call(jb, '/api/projects/1/cost-report')).body; const by = Object.fromEntries(after.codes.map(c => [c.code, c.category]));
+  assert.equal(by['70'], 'plant'); assert.equal(by['71'], 'material'); assert.equal(by['72'], 'labour');
+});
