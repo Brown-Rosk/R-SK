@@ -156,7 +156,10 @@ module.exports = (r) => {
     const p = A.loadProject(ctx, ctx.params.id); const s = projectSummary(ctx.db, p); const f = s.cost.forecast || 0; const pct = f > 0 ? Math.min(1, s.cost.actual / f) : 0; const earned = s.contract_total * pct;
     const remRev = Math.max(0, s.contract_total - earned), remCost = Math.max(0, f - s.cost.actual); const from = addMonths(thisPeriod(), 1);
     const auto = spread({ ...p, revenue_profile: null }, remRev, remCost, pct, from, 1); const cur = spread(p, remRev, remCost, pct, from, 1);
-    return { from, remaining_revenue: remRev, remaining_cost: remCost, pct_complete: pct, pc_date: p.pc_date, method: cur.method, auto_method: auto.method, months: auto.all.map((m, i) => ({ period: m.period, auto: m.revenue, current: cur.all[i] ? cur.all[i].revenue : 0 })), profile: p.revenue_profile ? JSON.parse(p.revenue_profile) : null };
+    // history for the chart: earned at each month-end review (cumulative), then the current month live
+    const history = ctx.db.prepare('SELECT period, earned, claimed FROM cost_reviews WHERE project_id = ? ORDER BY period').all(p.id).map(r => ({ period: r.period, earned: r.earned, claimed: r.claimed, source: 'review' }));
+    history.push({ period: thisPeriod(), earned, claimed: s.claimed, source: 'live' });
+    return { from, remaining_revenue: remRev, remaining_cost: remCost, pct_complete: pct, pc_date: p.pc_date, start_date: p.start_date, contract_total: s.contract_total, earned, claimed: s.claimed, method: cur.method, auto_method: auto.method, months: auto.all.map((m, i) => ({ period: m.period, auto: m.revenue, current: cur.all[i] ? cur.all[i].revenue : 0 })), profile: p.revenue_profile ? JSON.parse(p.revenue_profile) : null, history };
   });
   r.put('/api/projects/:id/revenue-profile', A.requireBranch, (ctx) => {
     const p = A.loadProject(ctx, ctx.params.id); A.requireWrite(ctx, p);
