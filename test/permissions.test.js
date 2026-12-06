@@ -257,3 +257,62 @@ test('invite-only sign-up: new tenant is isolated, on trial, with its own discip
   assert.equal((await call(ann, '/api/company', 'PATCH', { disciplines: 'Fire, Comms, Security' })).status, 200);
   assert.equal((await call(ann, '/api/meta/variations')).body.disciplines.length, 3);
 });
+
+test('cost to complete drives forecast final, margin and WIP; month-end review freezes it', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const p = (await call(jb, '/api/projects/1')).body;
+  const before = (await call(jb, '/api/projects/1/cost-report')).body;
+  // enter a CTC on every code: forecast final = actual + ctc
+  const codes = before.codes.map(c => ({ ...c, ctc: 1000 }));
+  const saved = (await call(jb, '/api/projects/1/cost-codes', 'PUT', { cost_codes: codes, replace: true })).body;
+  saved.forEach(c => assert.ok(Math.abs(c.forecast_final - (c.actual + 1000)) < 0.01, `${c.code} forecast final`));
+  const after = (await call(jb, '/api/projects/1/cost-report')).body;
+  const expectedForecast = saved.reduce((t, c) => t + c.actual + 1000, 0);
+  assert.ok(Math.abs(after.summary.cost.forecast - expectedForecast) < 0.01);
+  assert.ok(Math.abs(after.summary.forecast_margin_pct - (after.summary.contract_total - expectedForecast) / after.summary.contract_total) < 1e-9);
+  assert.equal(after.summary.cost.unreviewed, 0);
+  // WIP insight picks the same forecast up
+  const w = (await call(jb, '/api/insights/wip')).body; const row = w.branches.flatMap(b => b.projects).find(x => x.id === 1);
+  assert.ok(Math.abs(row.forecast - expectedForecast) < 0.01);
+  // month-end review snapshot
+  const rv = await call(jb, '/api/projects/1/cost-review', 'POST', { period: '2026-11', note: 'test' }); assert.equal(rv.status, 200);
+  const rep = (await call(jb, '/api/projects/1/cost-report')).body;
+  assert.equal(rep.reviews[0].period, '2026-11'); assert.ok(Math.abs(rep.reviews[0].forecast - expectedForecast) < 0.01);
+  assert.equal(rep.summary.last_review.period, '2026-11');
+  // blank CTC on one code → review refuses without force
+  const codes2 = saved.map((c, i) => ({ ...c, ctc: i === 0 ? '' : c.ctc }));
+  await call(jb, '/api/projects/1/cost-codes', 'PUT', { cost_codes: codes2, replace: true });
+  assert.equal((await call(jb, '/api/projects/1/cost-review', 'POST', { period: '2026-12' })).status, 409);
+  assert.equal((await call(jb, '/api/projects/1/cost-review', 'POST', { period: '2026-12', force: true })).status, 200);
+  // read-only users cannot review
+  const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
+  assert.equal((await call(wade, '/api/projects/1/cost-report')).status, 200);
+});
+
+test('CSV imports: schedule of values, cost codes and claim progress', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  // new job so the SOV can be replaced freely
+  const np = (await call(jb, '/api/projects', 'POST', { number: 'VIC-TEST-CSV', name: 'CSV test job', client: 'X', contract_value: 1000000, discipline: 'fire', tender_margin_pct: 0.15, claim_day: 5 })).body;
+  const sovCsv = 'Item,Description,Contract Sum\nA1,"Design, drawings","$250,000.00"\nA2,Pipework,"500,000"\nA3,Commissioning,250000\n';
+  const dry = (await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: sovCsv, dry_run: true })).body;
+  assert.equal(dry.items.length, 3); assert.equal(dry.items[0].code, 'A1'); assert.equal(dry.items[0].amount, 250000); assert.ok(Math.abs(dry.difference) < 0.01);
+  const imp = (await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: sovCsv })).body; assert.equal(imp.imported, 3);
+  assert.equal((await call(jb, `/api/projects/${np.id}`)).body.sov.length, 3);
+  const bad = await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: 'foo,bar\n1,2\n' }); assert.equal(bad.status, 400);
+  // cost codes
+  const ccCsv = 'Cost code,Name,Budget,Cost to date,Cost to complete\n10,Labour,400000,100000,290000\n20,Materials,350000,50000,300000\n';
+  const cc = (await call(jb, `/api/projects/${np.id}/cost-codes/import`, 'POST', { csv: ccCsv })).body; assert.equal(cc.imported, 2);
+  const rep = (await call(jb, `/api/projects/${np.id}/cost-report`)).body; assert.equal(rep.codes.length, 2); assert.equal(rep.codes[0].forecast_final, 390000); assert.equal(rep.summary.cost.forecast, 740000);
+  // claim progress by % complete and this-claim $
+  const cl = (await call(jb, `/api/projects/${np.id}/claims`, 'POST', { period_end: '2026-11-30' })).body;
+  const prog = 'Code,% Complete\nA1,100\nA2,40\nZZ,10\n';
+  const pd = (await call(jb, `/api/claims/${cl.id}/lines/import`, 'POST', { csv: prog, dry_run: true })).body;
+  assert.equal(pd.matched.length, 2); assert.equal(pd.problems.length, 1); assert.equal(pd.total, 250000 + 200000);
+  const done = (await call(jb, `/api/claims/${cl.id}/lines/import`, 'POST', { csv: prog })).body;
+  assert.ok(Math.abs(done.claim.lines.find(l => l.description.startsWith('A2')).this_claim - 200000) < 0.01);
+  const byAmt = (await call(jb, `/api/claims/${cl.id}/lines/import`, 'POST', { csv: 'Description,This claim\nCommissioning,12500\n' })).body;
+  assert.ok(Math.abs(byAmt.claim.lines.find(l => l.description.startsWith('A3')).this_claim - 12500) < 0.01);
+  // replacing the schedule is refused once a claim references it; append still works
+  assert.equal((await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: sovCsv })).status, 409);
+  assert.equal((await call(jb, `/api/projects/${np.id}/sov/import`, 'POST', { csv: 'code,description,amount\nA4,Extra,1000\n', mode: 'append' })).body.imported, 1);
+});

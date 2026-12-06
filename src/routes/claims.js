@@ -114,10 +114,20 @@ module.exports = (r) => {
     const s = A.projectScope(ctx);
     const where = [s.sql]; const params = [...s.params];
     if (ctx.query.project_id) { where.push('p.id = ?'); params.push(Number(ctx.query.project_id)); }
-    const rows = ctx.db.prepare(`SELECT c.*, p.number project_number, p.name project_name,
-        (SELECT COALESCE(SUM(this_claim),0) FROM claim_lines WHERE claim_id = c.id) this_period
+    const rows = ctx.db.prepare(`SELECT c.*, p.number project_number, p.name project_name, p.client, p.head_contractor, p.contract_value,
+        (SELECT COALESCE(SUM(this_claim),0) FROM claim_lines WHERE claim_id = c.id) this_period,
+        (SELECT COALESCE(SUM(prev_claimed + this_claim),0) FROM claim_lines WHERE claim_id = c.id) cumulative
       FROM claims c JOIN projects p ON p.id = c.project_id WHERE ${where.join(' AND ')} ORDER BY c.period_end DESC, c.number DESC`).all(...params);
-    return rows;
+    const today = new Date().toISOString().slice(0, 10);
+    return rows.map(c => { const days = c.serve_by ? Math.round((Date.parse(c.serve_by) - Date.parse(today)) / 86400000) : null;
+      const shortfall = c.status === 'certified' && c.certified_amt != null ? c.this_period - c.certified_amt : 0;
+      let action = null;
+      if (c.status === 'draft') action = days != null && days < 0 ? 'late' : 'draft';
+      else if (c.status === 'internal_review') action = 'approve';
+      else if (c.status === 'approved') action = days != null && days < 0 ? 'late' : 'serve';
+      else if (c.status === 'served' && c.payment_due && c.payment_due < today && Date.parse(today) - Date.parse(c.payment_due) < 90 * 86400000) action = 'chase';
+      else if (c.status === 'certified' && shortfall > 0.5 && c.certified_at && Date.parse(today) - Date.parse(c.certified_at) < 60 * 86400000) action = 'short';
+      return { ...c, days_to_serve: days, shortfall, action }; });
   });
 
   r.post('/api/projects/:id/claims', A.requireBranch, (ctx) => {
@@ -155,6 +165,42 @@ module.exports = (r) => {
     }
     A.audit(ctx, 'claim.lines', 'claim', c.id);
     return full(ctx, c, p);
+  });
+
+  // CSV import of claim progress. Columns: code (SOV code or VO-003) and one of: % complete (cumulative), this claim $, or cumulative claimed $.
+  r.post('/api/claims/:id/lines/import', A.requireBranch, (ctx) => {
+    const { c, p } = loadClaim(ctx, ctx.params.id); A.requireWrite(ctx, p);
+    if (!['draft', 'internal_review'].includes(c.status)) throw new HttpError(409, 'Claim is locked — reopen to draft to import');
+    const { parseCsv, headerMap, num } = require('./projects');
+    const rows = parseCsv(String(ctx.body.csv || '')); if (rows.length < 2) throw new HttpError(400, 'CSV needs a header row and at least one line');
+    const hm = headerMap(rows[0], { code: ['code', 'item', 'itemno', 'ref', 'no', 'line', 'vo'], description: ['description', 'desc', 'scope'], pct: ['%complete', 'pctcomplete', 'percent', 'complete', 'progress', '%'], this_claim: ['thisclaim', 'thisperiod', 'claimthisperiod', 'thismonth', 'amountthisclaim', 'claim'], cumulative: ['cumulative', 'todate', 'claimedtodate', 'worktodate', 'cumulativeclaimed'] });
+    if (hm.code == null && hm.description == null) throw new HttpError(400, 'Could not find a code or description column');
+    if (hm.pct == null && hm.this_claim == null && hm.cumulative == null) throw new HttpError(400, 'Need a "% complete", "this claim" or "cumulative" column');
+    const lines = buildLines(ctx.db, p, c);
+    const sov = ctx.db.prepare('SELECT id, code, description FROM sov_items WHERE project_id = ?').all(p.id);
+    const norm = (x) => String(x || '').trim().toLowerCase();
+    const matched = []; const problems = [];
+    rows.slice(1).forEach((r, i) => {
+      const code = hm.code != null ? norm(r[hm.code]) : ''; const desc = hm.description != null ? norm(r[hm.description]) : '';
+      let line = null;
+      if (code) { const vo = code.match(/^vo-?0*(\d+)$/); if (vo) line = lines.find(l => l.kind === 'variation' && l.description.startsWith('VO-' + vo[1].padStart(3, '0') + ' ')); else { const it = sov.find(x => norm(x.code) === code); if (it) line = lines.find(l => l.kind === 'base' && l.ref_id === it.id); } }
+      if (!line && desc) { const it = sov.find(x => norm(x.description) === desc); if (it) line = lines.find(l => l.kind === 'base' && l.ref_id === it.id); }
+      if (!line) { if (code || desc) problems.push(`Row ${i + 2}: "${r[hm.code != null ? hm.code : hm.description]}" is not on this claim`); return; }
+      let amt;
+      if (hm.pct != null && num(r[hm.pct]) != null) { const pct = Math.min(100, Math.max(0, num(r[hm.pct]))); amt = pct / 100 * line.contract_amt - line.prev_claimed; }
+      else if (hm.this_claim != null && num(r[hm.this_claim]) != null) amt = num(r[hm.this_claim]);
+      else if (hm.cumulative != null && num(r[hm.cumulative]) != null) amt = num(r[hm.cumulative]) - line.prev_claimed;
+      else { problems.push(`Row ${i + 2}: no value`); return; }
+      if (line.prev_claimed + amt > line.contract_amt + 0.5) problems.push(`Row ${i + 2}: ${line.description} would exceed its contract amount (${Math.round(line.prev_claimed + amt)} of ${Math.round(line.contract_amt)})`);
+      matched.push({ kind: line.kind, ref_id: line.ref_id, description: line.description, prev_claimed: line.prev_claimed, contract_amt: line.contract_amt, this_claim: r2(amt) });
+    });
+    const result = { matched, problems, total: matched.reduce((t, m) => t + m.this_claim, 0), unmatched_lines: lines.filter(l => !matched.some(m => m.kind === l.kind && m.ref_id === l.ref_id)).length };
+    if (ctx.body.dry_run) return result;
+    if (!matched.length) throw new HttpError(400, 'No rows matched the schedule');
+    const upd = ctx.db.prepare('UPDATE claim_lines SET this_claim = ? WHERE claim_id = ? AND kind = ? AND ref_id = ?');
+    for (const m of matched) upd.run(m.this_claim, c.id, m.kind, m.ref_id);
+    A.audit(ctx, 'claim.import', 'claim', c.id, { lines: matched.length, total: result.total });
+    return { ...result, claim: full(ctx, c, p) };
   });
 
   r.patch('/api/claims/:id', A.requireBranch, (ctx) => {

@@ -1,5 +1,5 @@
 /* RōSK — black / graphite / white, one red. */
-:root{--navy:#0F1012;--navy2:#1C1D21;--navy3:#2A2B31;--orange:#C8102E;--orange-dk:#A50D26;--blue:#2B2C31;--blue-dk:#C8102E;--ink:#17181B;--muted:#6B6E76;--line:#E3E4E7;--line2:#EEEFF1;--bg:#FFFFFF;--card:#fff;--ok:#1F7A4D;--okbg:#E3F2E9;--warn:#7A5200;--warnbg:#FBF1D8;--bad:#C8102E;--badbg:#FBE6E9;--badtx:#A50D26;--info:#2B2C31;--infobg:#EAEBEE}
+:root{--navy:#0F1012;--navy2:#1C1D21;--navy3:#2A2B31;--orange:#C8102E;--orange-dk:#A50D26;--blue:#2B2C31;--blue-dk:#C8102E;--ink:#17181B;--muted:#6B6E76;--line:#E3E4E7;--line2:#EEEFF1;--bg:#FFFFFF;--card:#fff;--ok:#1F7A4D;--okbg:#E3F2E9;--warn:#7A5200;--warnbg:#FBF1D8;--warnbd:#E8D7A3;--bad:#C8102E;--badbg:#FBE6E9;--badtx:#A50D26;--info:#2B2C31;--infobg:#EAEBEE}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,sans-serif;font-size:14px}
 a{color:var(--blue);text-decoration:none}a:hover{color:var(--blue-dk)}

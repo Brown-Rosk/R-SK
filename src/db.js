@@ -157,6 +157,19 @@ function migrate(d) {
   ensureColumn(d, 'companies', 'trial_ends_at', 'TEXT');
   ensureColumn(d, 'companies', 'signup_source', 'TEXT');
   ensureColumn(d, 'branches', 'timezone', 'TEXT');
+  // Cost to complete: forecast final cost = actual + cost to complete (entered at review). ctc NULL = not yet reviewed,
+  // in which case the legacy manual 'forecast' column stands.
+  ensureColumn(d, 'cost_codes', 'ctc', 'REAL');
+  ensureColumn(d, 'cost_codes', 'note', 'TEXT');
+  ensureColumn(d, 'cost_codes', 'reviewed_at', 'TEXT');
+  ensureColumn(d, 'cost_codes', 'reviewed_by', 'INTEGER');
+  // Monthly cost review snapshots: what the forecast was at each period end — the basis for WIP and margin movement.
+  d.exec(`CREATE TABLE IF NOT EXISTS cost_reviews (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, period TEXT NOT NULL,
+    contract_total REAL NOT NULL, budget REAL NOT NULL, committed REAL NOT NULL, actual REAL NOT NULL, forecast REAL NOT NULL,
+    claimed REAL NOT NULL, earned REAL NOT NULL, wip REAL NOT NULL, forecast_margin_pct REAL, note TEXT,
+    reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT NOT NULL DEFAULT (datetime('now')), lines TEXT,
+    UNIQUE (project_id, period))`);
   d.exec(`CREATE TABLE IF NOT EXISTS signup_invites (
     id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, note TEXT, trial_days INTEGER NOT NULL DEFAULT 30, plan TEXT NOT NULL DEFAULT 'trial',
     max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_by INTEGER REFERENCES users(id),
