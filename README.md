@@ -48,7 +48,7 @@ PSG_DB=/path/to/psg.sqlite node server.js   # different database file (default: 
 - Group overview for directors; add branches and appoint their first Branch Manager
 
 ### Added in v0.5
-- **Insights** (directors, Branch Managers, Finance): performance by project manager, by discipline (fire / mechanical / electrical / hydraulic), and a **WIP schedule** — percentage-of-completion on cost, earned vs claimed, underclaimed (asset) vs unearned revenue (liability), CSV export.
+- **Insights** (directors, Branch Managers, Finance): performance by project manager, by discipline (fire / mechanical / electrical / hydraulic), and a **WIP schedule** — percentage-of-completion on cost, earned vs claimed, WIP — earned vs claimed per job, underclaimed vs overclaimed, CSV export.
 - **Timesheets**: phone-friendly sign in / sign out per job, manual entries, weekly submit; supervisors/PMs approve; approved labour (with overtime and on-costs) flows into the job's labour cost code.
 - **Wage rates** per state × trade × classification (base, OT multipliers, allowances, on-cost %). Seeded figures are **placeholders** — load the applicable EBA / award before payroll relies on them.
 - **Attendance**: per job per day — crew expected, signed in, away, on another job.
