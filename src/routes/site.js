@@ -137,4 +137,4 @@ ${contacts.length ? `<section><h2>Who to contact</h2>${contacts.map(c => `<p><b>
     return ctx.db.prepare(`SELECT DISTINCT u.id, u.name, u.initials, u.trade FROM users u JOIN branch_members m ON m.user_id = u.id WHERE m.branch_id = ? AND u.active = 1 ORDER BY u.name`).all(p.branch_id);
   });
 };
-module.exports.saveFile = saveFile; module.exports.filesFor = filesFor;
+module.exports.saveFile = saveFile; module.exports.filesFor = filesFor; module.exports.FILES_DIR = FILES_DIR;

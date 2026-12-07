@@ -171,6 +171,7 @@ function seed(db) {
     require('./seed-people').seedPeople(db);
     require('./seed-forecast').seedForecast(db);
     require('./seed-reviews').seedReviews(db, { months: 12 });
+    require('./seed-swms').seedSwms(db);
     db.prepare("INSERT INTO audit_log (user_id, branch_id, action, detail) VALUES (NULL, ?, 'seed', 'Sample data loaded')").run(B.VIC);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
