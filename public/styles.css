@@ -151,3 +151,12 @@ textarea.in{height:auto;padding:10px 12px;min-height:80px;resize:vertical}
 .mixpie{display:flex;gap:24px;align-items:center;flex-wrap:wrap}.mixpies{flex:0 0 auto}.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}#mixCard .ch{align-items:flex-start}
 .mhist tr.live td{background:#F8FAFC;font-weight:600}
 .mhist td:first-child{min-width:110px}.mhist th,.mhist td{padding:6px 8px;font-size:12px}
+
+/* day-first weekly timesheet */
+.tsbar{align-items:center}.tsweek{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.tsweek select{min-width:240px;max-width:420px}.tssum{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:14px}
+.tdays{display:flex;flex-direction:column}.tday{padding:12px 16px;border-bottom:1px solid var(--line2)}.tday.today{background:#F8FAFC;box-shadow:inset 3px 0 0 var(--bad)}.tday.wknd .tdh b{color:var(--muted)}
+.tdh{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}.tdh>div:first-child b{font-size:15px}.tdt b{font-size:18px}
+.tl{display:grid;grid-template-columns:150px minmax(200px,1fr) 150px auto 110px auto;gap:8px;align-items:center;padding:6px 0}.tl.leave{grid-template-columns:150px auto 110px auto}.tl .in{height:40px}.tl .hrs{width:76px;text-align:right;font-weight:700;font-size:15px}.tlh{white-space:nowrap;display:flex;align-items:center;gap:6px}
+.tl.onsite{grid-template-columns:auto 1fr auto auto;color:var(--muted)}.tl.locked .in{background:#F3F4F6}.tla{display:flex;gap:8px;margin-top:4px}.tsfoot{display:flex;flex-direction:column;gap:10px}
+@media (max-width:760px){.tl,.tl.leave{grid-template-columns:1fr 1fr}.tl .job{grid-column:1/-1}.tsweek select{min-width:0;flex:1 1 100%}}
+.tl .btn{width:auto;justify-self:start;padding:0 10px;height:36px}.tl [data-rm]{justify-self:end}@media (max-width:760px){.tl .tlh{justify-self:start}.tl [data-rm]{justify-self:end}.tsweek select{max-width:100%}}

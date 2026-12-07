@@ -10,7 +10,7 @@ function hm(mins) { return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${
 
 function seedToday(db, { now = new Date(), log = () => {} } = {}) {
   const branches = db.prepare("SELECT b.*, c.id company_id FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.status = 'live'").all();
-  const insTs = db.prepare('INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  const insTs = db.prepare("INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status, notes, entry_type, pay_class) VALUES (?,?,?,NULL,NULL,0,?,?,?,?,?,?,?,?,'work','nt')");
   const rateOf = db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification = ?');
   let added = 0;
   for (const b of branches) {
@@ -29,13 +29,11 @@ function seedToday(db, { now = new Date(), log = () => {} } = {}) {
       const r = rnd();
       if (u.role === 'field' && r < 0.10) continue;                       // away today
       const job = (u.role === 'supervisor' || r < 0.92) ? jobs[Math.floor(rnd() * jobs.length)] : jobs[0];
-      const startMin = 6 * 60 + 30 + Math.round(pick(rnd, 0, 50));          // 06:30–07:20
       const rate = rateOf.get(b.company_id, b.code, u.trade, u.classification) || { base_hourly: 50, ot_1: 1.5, ot_2: 2, daily_allowances: 38.5, oncost_pct: 0.32, ordinary_hours: 7.6 };
-      // Still on site (open entry) unless the day is over in that branch
-      let endT = null, hours = 0, ord = 0, ot1 = 0, ot2 = 0, cost = 0;
-      if (hour >= 16) { hours = Math.round(pick(rnd, 7.6, 8.6) * 4) / 4; ord = Math.min(hours, rate.ordinary_hours); ot1 = Math.min(Math.max(0, hours - ord), 2); ot2 = Math.max(0, hours - ord - ot1);
-        endT = hm(startMin + Math.round((hours + 0.5) * 60)); cost = Math.round((ord * rate.base_hourly + ot1 * rate.base_hourly * rate.ot_1 + ot2 * rate.base_hourly * rate.ot_2 + rate.daily_allowances) * (1 + rate.oncost_pct) * 100) / 100; }
-      insTs.run(u.id, job, date, hm(startMin), endT, 30, hours, ord, ot1, ot2, rate.base_hourly, cost, 'open', null);
+      // Hours for the day go on the weekly timesheet (no sign-in/out — EBA); a standard day, sometimes a little overtime
+      const hours = Math.round(pick(rnd, 7.6, 8.6) * 4) / 4; const ord = Math.min(hours, rate.ordinary_hours); const ot1 = Math.min(Math.max(0, hours - ord), 2); const ot2 = Math.max(0, hours - ord - ot1);
+      const cost = Math.round((ord * rate.base_hourly + ot1 * rate.base_hourly * rate.ot_1 + ot2 * rate.base_hourly * rate.ot_2 + rate.daily_allowances) * (1 + rate.oncost_pct) * 100) / 100;
+      insTs.run(u.id, job, date, hours, ord, ot1, ot2, rate.base_hourly, cost, 'open', null);
       added++;
     }
     log(`demo: ${date} sign-ins added for ${b.code}`);
