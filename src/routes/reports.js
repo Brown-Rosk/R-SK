@@ -107,7 +107,17 @@ function spread(p, remRev, remCost, pctComplete, fromPeriod, horizon) {
   let prof = null; try { prof = p.revenue_profile ? JSON.parse(p.revenue_profile) : null; } catch (e) { prof = null; }
   const pc = p.pc_date ? p.pc_date.slice(0, 7) : null; let left = pc ? monthsBetween(fromPeriod, pc) + 1 : 1; if (left < 1) left = 1;
   const allMonths = Array.from({ length: Math.max(left, horizon) }, (_, i) => addMonths(fromPeriod, i));
+  const startP = p.start_date ? p.start_date.slice(0, 7) : null;
   let weights, method;
+  if (startP && startP > fromPeriod && pc && pc >= startP && remRev > 0 && !(prof && Object.keys(prof).length)) {
+    // not started yet: nothing until the start month, then a full S-curve from start to PC
+    method = 's-curve'; const n = monthsBetween(startP, pc) + 1; const lead = monthsBetween(fromPeriod, startP);
+    left = lead + n; const steps = []; for (let i = 1; i <= n; i++) steps.push(S(i / n) - S((i - 1) / n));
+    const all = Array.from({ length: Math.max(left, horizon) }, (_, i) => addMonths(fromPeriod, i));
+    weights = all.map((m, i) => i < lead ? 0 : (steps[i - lead] || 0));
+    const months2 = months; const byMonth2 = months2.map((m, i) => ({ period: m, revenue: r2(remRev * (weights[i] || 0)), cost: r2(remCost * (weights[i] || 0)), gp: r2((remRev - remCost) * (weights[i] || 0)) }));
+    return { method, by_month: byMonth2, months_left: left, all: all.map((m, i) => ({ period: m, weight: weights[i] || 0, revenue: r2(remRev * (weights[i] || 0)) })) };
+  }
   if (prof && Object.keys(prof).length && remRev > 0) {
     method = 'profile'; const tot = Object.values(prof).reduce((t, v) => t + (Number(v) || 0), 0) || 1;
     weights = allMonths.map(m => (Number(prof[m]) || 0) / tot);

@@ -24,7 +24,7 @@ function seedToday(db, { now = new Date(), log = () => {} } = {}) {
     if (!crew.length) continue;
     let seed = Number(date.replace(/-/g, '')) + b.id; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
     for (const u of crew) {
-      const jobs = db.prepare(`SELECT pa.project_id FROM project_access pa JOIN projects p ON p.id = pa.project_id WHERE pa.user_id = ? AND p.branch_id = ? AND p.status = 'live' ORDER BY pa.project_id`).all(u.id, b.id).map(x => x.project_id);
+      const jobs = db.prepare(`SELECT pa.project_id FROM project_access pa JOIN projects p ON p.id = pa.project_id WHERE pa.user_id = ? AND p.branch_id = ? AND p.status = 'live' AND (p.start_date IS NULL OR p.start_date <= date('now')) ORDER BY pa.project_id`).all(u.id, b.id).map(x => x.project_id);
       if (!jobs.length) continue;
       const r = rnd();
       if (u.role === 'field' && r < 0.10) continue;                       // away today

@@ -10,6 +10,7 @@ function seedForecast(db, { now = new Date() } = {}) {
   const NOTES = ['Sub quote firmed', 'Labour trending over — crew size reviewed', 'Remaining qty re-measured', 'Allowance held', 'Plant hire extended 3 wks', 'Scope reduced by VO', null, null, null, null];
   const upd = db.prepare('UPDATE cost_codes SET ctc = ?, note = COALESCE(note, ?), reviewed_at = ?, reviewed_by = ? WHERE id = ?');
   const setProf = db.prepare('UPDATE projects SET revenue_profile = ? WHERE id = ?');
+  const staged = stageFutureStarts(db, now);
   let codes = 0, profiles = 0;
   const jobs = db.prepare("SELECT * FROM projects WHERE status = 'live' ORDER BY id").all();
   // keep earned revenue a touch ahead of what has been claimed (a small positive WIP is the normal state of a job
@@ -53,7 +54,33 @@ function seedForecast(db, { now = new Date() } = {}) {
     }
   });
   const claims = backfillClaims(db, now);
-  return { codes, profiles, claims, aligned };
+  return { codes, profiles, claims, aligned, staged };
+}
+
+// Demo only: a slice of the secured book has not started yet — starts in January, March and September next year —
+// so the forward reports ramp up and down instead of only tailing off. The most recently started jobs of the first
+// company are pushed forward with their duration kept; nothing has been spent or claimed on them.
+function stageFutureStarts(db, now) {
+  const already = db.prepare("SELECT COUNT(*) n FROM projects WHERE status = 'live' AND start_date > ?").get(now.toISOString().slice(0, 10)).n; if (already) return 0;
+  const co = db.prepare('SELECT id FROM companies ORDER BY id LIMIT 1').get(); if (!co) return 0;
+  const { projectSummary } = require('../src/routes/projects');
+  // the biggest jobs that are still early: the two largest start in September, the next two in March, the rest in January
+  const early = db.prepare("SELECT p.* FROM projects p JOIN branches b ON b.id = p.branch_id WHERE b.company_id = ? AND p.status = 'live' AND p.start_date IS NOT NULL AND p.pc_date IS NOT NULL ORDER BY p.contract_value DESC").all(co.id)
+    .filter(p => { if (p.id <= 5 && p.number !== '26-0470') return false; const s = projectSummary(db, p); const f = s.cost.forecast || 0; return f > 0 && s.cost.actual / f < 0.45; }).slice(0, 7);
+  const palmer = db.prepare("SELECT * FROM projects WHERE number = '26-0470' AND status = 'live'").get(); if (palmer && !early.find(p => p.id === palmer.id)) early.push(palmer);
+  const y = now.getUTCFullYear() + 1;
+  const waves = [[`${y}-09-06`, 7], [`${y}-09-20`, 8], [`${y}-03-01`, 8], [`${y}-03-15`, 7], [`${y}-01-18`, 7], [`${y}-01-11`, 8], [`${y}-01-25`, 6], [`${y}-01-18`, 6]];
+  early.forEach((p, i) => {
+    const [start, maxMonths] = waves[i]; const origMonths = Math.round((Date.parse(p.pc_date) - Date.parse(p.start_date)) / (30.4 * 86400000));
+    const months = Math.max(4, Math.min(origMonths, maxMonths)); const d = new Date(start + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + months); const pc = d.toISOString().slice(0, 10);
+    db.prepare('UPDATE projects SET start_date = ?, pc_date = ?, revenue_profile = NULL WHERE id = ?').run(start, pc, p.id);
+    db.prepare('UPDATE cost_codes SET actual = 0, committed = ROUND(committed * 0.3), ctc = NULL, forecast = budget, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ?').run(p.id);
+    db.prepare('DELETE FROM claims WHERE project_id = ?').run(p.id);
+    db.prepare('DELETE FROM timesheet_entries WHERE project_id = ?').run(p.id);
+    db.prepare('UPDATE programme_stages SET pct_complete = 0 WHERE project_id = ?').run(p.id);
+    db.prepare("UPDATE variations SET status = 'draft', approved_amt = NULL, approved_at = NULL, submitted_at = NULL WHERE project_id = ? AND status <> 'draft'").run(p.id);
+  });
+  return early.length;
 }
 
 // Jobs whose claim history stops short of the last month-end (the hand-built pilot jobs) get the missing months
