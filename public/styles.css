@@ -149,3 +149,5 @@ textarea.in{height:auto;padding:10px 12px;min-height:80px;resize:vertical}
 .mixv{text-align:right}.mixv span{display:block}.mixv b{font-size:13px}select.cat{width:120px;font-size:12px}
 @media (max-width:760px){.mixhead{display:none}.mixrow{grid-template-columns:1fr 1fr;gap:6px}.mixl{grid-column:1/-1}.mixbars{grid-column:1/-1}}
 .mixpie{display:flex;gap:24px;align-items:center;flex-wrap:wrap}.mixpies{flex:0 0 auto}.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}#mixCard .ch{align-items:flex-start}
+.mhist tr.live td{background:#F8FAFC;font-weight:600}
+.mhist td:first-child{min-width:110px}.mhist th,.mhist td{padding:6px 8px;font-size:12px}

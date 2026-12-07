@@ -295,7 +295,8 @@ async function viewProject(id, tab = 'overview') {
       ${months.map(m => `<tr data-m="${m.period}"><td>${monthLabel(m.period)}</td><td class="n muted">${money(m.auto)}</td><td class="n">${write ? `<input class="ed" type="number" step="1000" data-pm value="${P.profile ? (P.profile[m.period] || '') : ''}" placeholder="${Math.round(m.auto)}">` : money(m.current)}</td><td><div class="bar"><i style="width:${P.remaining_revenue ? Math.min(100, (P.profile ? (P.profile[m.period] || 0) : m.current) / P.remaining_revenue * 100) : 0}%"></i></div></td></tr>`).join('')}
       <tr class="tot"><td>Remaining revenue</td><td class="n">${money(tot(months.map(m => m.auto)))}</td><td class="n" id="profTot">${money(P.profile ? tot(Object.values(P.profile)) : tot(months.map(m => m.current)))}</td><td class="small muted" id="profDiff"></td></tr></tbody></table></div>
       <div class="pad small muted">${P.remaining_revenue ? `${money(P.remaining_revenue)} still to earn · ${pct(P.pct_complete)} complete on cost · PC ${dt(P.pc_date)}. The S-curve is positioned at the job's real % complete. Type amounts to override (they're scaled to the remaining revenue); leave blank to use the curve.` : 'Nothing left to earn on this job.'}</div>
-      ${write ? `<div class="pad actions"><button class="btn" id="profReset" ${P.profile ? '' : 'disabled'}>Use S-curve</button><span style="flex:1"></span><button class="btn p" id="profSave">Save profile</button></div>` : ''}`;
+      ${write ? `<div class="pad actions"><button class="btn" id="profReset" ${P.profile ? '' : 'disabled'}>Use S-curve</button><span style="flex:1"></span><button class="btn p" id="profSave">Save profile</button></div>` : ''}
+      ${histTable(P)}`;
       const upd = () => { const vals = [...box.querySelectorAll('[data-pm]')].map(i => +i.value || 0); const t = tot(vals); $('#profTot').textContent = money(t || tot(months.map(m => m.auto))); $('#profDiff').textContent = t ? (Math.abs(t - P.remaining_revenue) > 1 ? `${signed(t - P.remaining_revenue)} vs remaining — will be scaled` : 'matches remaining revenue') : 'using the S-curve'; }; box.querySelectorAll('[data-pm]').forEach(i => i.oninput = upd); if (write) upd();
       $('#profSave')?.addEventListener('click', async () => { const profile = {}; box.querySelectorAll('tr[data-m]').forEach(tr => { const v = +tr.querySelector('[data-pm]').value; if (v > 0) profile[tr.dataset.m] = v; }); try { await api(`/api/projects/${p.id}/revenue-profile`, { method: 'PUT', body: { profile: Object.keys(profile).length ? profile : null } }); toast('Profile saved'); viewProject(id, tab); } catch (e) { toast(e.message, true); } });
       $('#profReset')?.addEventListener('click', async () => { await api(`/api/projects/${p.id}/revenue-profile`, { method: 'PUT', body: { profile: null } }); toast('Back to S-curve'); viewProject(id, tab); }); };
@@ -871,6 +872,17 @@ async function finPanels(container) {
     container.querySelectorAll('[data-basis]').forEach(b => b.onclick = () => { setFinPref('finbasis', b.dataset.basis); render(); });
     const t = container.querySelector('#pieTog'); if (t) t.onchange = () => { setFinPref('pie', t.checked ? 'on' : 'off'); render(); }; };
   render();
+}
+
+
+// Month-by-month history under the S-curve: earned, claimed and cost from each month-end review, plus today.
+function histTable(P) {
+  const h = (P.history || []).filter(x => x.source === 'review' || x.source === 'live'); if (h.length < 2) return '';
+  const rows = h.map((x, i) => { const prev = h[i - 1] || { earned: 0, claimed: 0, actual: 0 }; const wip = x.earned - x.claimed;
+    const k = (v) => Math.abs(v) < 500 ? (v ? money(v) : '—') : mK(v);
+    return `<tr class="${x.source === 'live' ? 'live' : ''}"><td>${x.source === 'live' ? '<b>Today</b> <span class="small muted">' + monthLabel(x.period) + '</span>' : monthLabel(x.period)}</td><td class="n">${k(x.earned - prev.earned)}</td><td class="n">${k(x.claimed - prev.claimed)}</td><td class="n">${k((x.actual || 0) - (prev.actual || 0))}</td><td class="n muted">${k(x.earned)}</td><td class="n muted">${k(x.claimed)}</td><td class="n muted">${k(x.actual || 0)}</td><td class="n ${wip < 0 ? 'neg' : ''}">${(wip < 0 ? '−' : '+') + mK(Math.abs(wip))}</td></tr>`; }).join('');
+  return `<div class="ch" style="border-top:1px solid var(--line)"><h2 style="font-size:14px">Month by month</h2><span class="small muted">from month-end reviews · earned = % complete on cost × contract · claimed = served and certified claims</span></div>
+    <div class="tw"><table class="mhist"><thead><tr><th>Month</th><th class="n">Earned</th><th class="n">Claimed</th><th class="n">Cost</th><th class="n muted">Earned to date</th><th class="n muted">Claimed to date</th><th class="n muted">Cost to date</th><th class="n">WIP</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function sCurveSvg(P) {
