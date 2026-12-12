@@ -3,7 +3,7 @@
 // (how jobs and variations are categorised) and its trades (how people and wage rates are grouped) — belong to the
 // company, with sensible defaults for a building-services contractor.
 const DEFAULT_DISCIPLINES = ['Fire', 'Mechanical', 'Electrical', 'Hydraulic'];
-const DEFAULT_TRADES = ['Fire', 'Mechanical', 'Electrical', 'Hydraulic', 'Office'];
+const DEFAULT_TRADES = ['Wet fire', 'Dry fire', 'Mechanical', 'Electrical', 'Hydraulic', 'Office'];
 const PLANS = { trial: 'Trial', standard: 'Standard', enterprise: 'Enterprise', pilot: 'Pilot' };
 const TRIAL_DAYS = 30;
 

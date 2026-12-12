@@ -15,14 +15,15 @@ function weeksFrom(start, n) { const out = []; const d = mondayOf(start); for (l
 function tradeRates(db, ctx) {
   const state = ctx.branch ? ctx.branch.code : null; const out = {};
   for (const t of settings(ctx.company).trades) {
-    const r = state ? db.prepare('SELECT base_hourly, oncost_pct, daily_allowances, ordinary_hours FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? ORDER BY base_hourly LIMIT 1').get(ctx.company.id, state, t) : null;
-    out[t] = r ? Math.round((r.base_hourly * (1 + r.oncost_pct) + r.daily_allowances / r.ordinary_hours) * 100) / 100 : 85;
+    // the trade's main classification: the dearest non-apprentice row (a registered fitter / licensed electrician), at today's EBA step
+    const r = state ? db.prepare("SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification NOT LIKE '%pprentice%' ORDER BY base_hourly DESC LIMIT 1").get(ctx.company.id, state, t) : null;
+    out[t] = r ? Math.round(((require('../eba').currentBase(r) + (r.allowance_per_hour || 0) + r.daily_allowances / r.ordinary_hours) * (1 + r.oncost_pct)) * 100) / 100 : 85;
   }
   return out;
 }
 function capacity(db, ctx) {
   // active field staff in the branch by trade
-  const rows = db.prepare("SELECT COALESCE(u.trade, 'Fire') trade, COUNT(*) n FROM branch_members bm JOIN users u ON u.id = bm.user_id WHERE bm.branch_id = ? AND bm.role = 'field' AND u.active = 1 GROUP BY COALESCE(u.trade, 'Fire')").all(ctx.branch.id);
+  const rows = db.prepare("SELECT COALESCE(u.trade, 'Wet fire') trade, COUNT(*) n FROM branch_members bm JOIN users u ON u.id = bm.user_id WHERE bm.branch_id = ? AND bm.role = 'field' AND u.active = 1 GROUP BY COALESCE(u.trade, 'Wet fire')").all(ctx.branch.id);
   return Object.fromEntries(rows.map(r => [r.trade, r.n]));
 }
 function planFor(db, p, weeks, trades, rates) {
@@ -43,11 +44,11 @@ module.exports = (r) => {
     const plan = planFor(ctx.db, p, weeks, trades, rates);
     // actual hours by trade for the past 8 weeks, so the plan can be read against what the crew has been doing
     const past = weeksFrom(new Date(from.getTime() - 8 * 7 * 86400000), 8);
-    const act = ctx.db.prepare(`SELECT COALESCE(u.trade,'Fire') trade, date(work_date, '-' || ((strftime('%w', work_date) + 6) % 7) || ' days') week, SUM(hours) hours, COUNT(DISTINCT user_id) people
+    const act = ctx.db.prepare(`SELECT COALESCE(u.trade,'Wet fire') trade, date(work_date, '-' || ((strftime('%w', work_date) + 6) % 7) || ' days') week, SUM(hours) hours, COUNT(DISTINCT user_id) people
       FROM timesheet_entries e JOIN users u ON u.id = e.user_id WHERE e.project_id = ? AND e.work_date >= ? AND e.work_date < ? AND (e.entry_type IS NULL OR e.entry_type = 'work') GROUP BY 1, 2`).all(p.id, past[0], weeks[0]);
     const s = projectSummary(ctx.db, p);
     const labourCtc = ctx.db.prepare("SELECT COALESCE(SUM(CASE WHEN ctc IS NOT NULL THEN ctc ELSE MAX(0, CASE WHEN forecast > 0 THEN forecast ELSE budget END - actual) END),0) ctc, COALESCE(SUM(budget),0) budget, COALESCE(SUM(actual),0) actual FROM cost_codes WHERE project_id = ? AND category = 'labour'").get(p.id);
-    const crew = ctx.db.prepare("SELECT COALESCE(u.trade,'Fire') trade, COUNT(*) n FROM project_access pa JOIN users u ON u.id = pa.user_id JOIN branch_members bm ON bm.user_id = u.id AND bm.branch_id = ? AND bm.role = 'field' WHERE pa.project_id = ? AND u.active = 1 GROUP BY 1").all(p.branch_id, p.id);
+    const crew = ctx.db.prepare("SELECT COALESCE(u.trade,'Wet fire') trade, COUNT(*) n FROM project_access pa JOIN users u ON u.id = pa.user_id JOIN branch_members bm ON bm.user_id = u.id AND bm.branch_id = ? AND bm.role = 'field' WHERE pa.project_id = ? AND u.active = 1 GROUP BY 1").all(p.branch_id, p.id);
     return { weeks, past_weeks: past, trades, rates, hours_week: HOURS_WEEK, ...plan, actual: act, crew: Object.fromEntries(crew.map(c => [c.trade, c.n])),
       labour: { budget: labourCtc.budget, actual: labourCtc.actual, ctc: labourCtc.ctc, forecast: labourCtc.actual + labourCtc.ctc }, pct_complete: s.cost.forecast ? Math.min(1, s.cost.actual / s.cost.forecast) : 0, start_date: p.start_date, pc_date: p.pc_date, can_edit: p.access_level !== 'readonly' && !['field', 'finance'].includes(ctx.role) };
   });

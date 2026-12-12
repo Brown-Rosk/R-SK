@@ -5,10 +5,10 @@ let n = 7; const rnd = () => { n = (n * 1103515245 + 12345) & 0x7fffffff; return
 const between = (a, b) => a + rnd() * (b - a);
 const r2 = (x) => Math.round(x * 100) / 100;
 
-const CLASSES = { Fire: ['Sprinkler fitter — Level 1', 'Sprinkler fitter — Level 3', 'Fire detection technician', 'Apprentice (3rd yr)'], Mechanical: ['Mechanical plumber', 'Sheetmetal worker', 'Apprentice (3rd yr)'], Electrical: ['Electrician — Grade 1', 'Electrician — Grade 3', 'Apprentice (3rd yr)'], Hydraulic: ['Plumber — Level 2', 'Apprentice (3rd yr)'] };
+const CLASSES = { 'Wet fire': ['Registered Sprinkler Fitter', 'Registered Sprinkler Fitter', 'Unregistered / Provisional Sprinkler Fitter', "Sprinkler Fitter's Labourer", 'Apprentice — 3rd year'], 'Dry fire': ['Electrical Worker Grade 5 (licensed electrician)', 'Electrical Worker Grade 7 (fire technician)', 'Electrical Worker Grade 5 (licensed electrician)', 'Adult apprentice — 2nd year'], Mechanical: ['Mechanical plumber', 'Sheetmetal worker', 'Apprentice (3rd yr)'], Electrical: ['Electrician — Grade 1', 'Electrician — Grade 3', 'Apprentice (3rd yr)'], Hydraulic: ['Plumber — Level 2', 'Apprentice (3rd yr)'] };
 // Placeholder base rates by state (AUD/hr). NOT EBA figures — illustrative only, labelled as such in the UI.
 const STATE_BASE = { VIC: 52, NSW: 54, QLD: 50, WA: 55, SA: 48, TAS: 46, NZ: 44, SYD: 54 };
-const CLASS_MULT = { 'Sprinkler fitter — Level 1': 0.92, 'Sprinkler fitter — Level 3': 1.05, 'Fire detection technician': 1.0, 'Apprentice (3rd yr)': 0.62, 'Mechanical plumber': 1.0, 'Sheetmetal worker': 0.95, 'Electrician — Grade 1': 0.95, 'Electrician — Grade 3': 1.08, 'Plumber — Level 2': 1.0 };
+const CLASS_MULT = { 'Registered Sprinkler Fitter': 1.1, 'Unregistered / Provisional Sprinkler Fitter': 1.05, "Sprinkler Fitter's Labourer": 0.85, 'Apprentice — 3rd year': 0.7, 'Electrical Worker Grade 5 (licensed electrician)': 1.12, 'Electrical Worker Grade 7 (fire technician)': 1.2, 'Adult apprentice — 2nd year': 0.65, 'Mechanical plumber': 1.0, 'Sheetmetal worker': 0.95, 'Electrician — Grade 1': 0.95, 'Electrician — Grade 3': 1.08, 'Plumber — Level 2': 1.0 };
 
 function seedPeople(db) {
   const companies = db.prepare('SELECT id, name FROM companies').all();
@@ -16,16 +16,20 @@ function seedPeople(db) {
     // ---- rate tables ----
     const branches = db.prepare('SELECT id, code FROM branches WHERE company_id = ?').all(c.id);
     const ins = db.prepare('INSERT OR IGNORE INTO wage_rates (company_id, state, trade, classification, base_hourly, ot_1, ot_2, sat_mult, sun_mult, daily_allowances, oncost_pct, ordinary_hours, source, effective_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    for (const b of branches) for (const [trade, classes] of Object.entries(CLASSES)) for (const cl of classes)
-      ins.run(c.id, b.code, trade, cl, r2((STATE_BASE[b.code] || 50) * (CLASS_MULT[cl] || 1)), 1.5, 2.0, 1.5, 2.0, 38.5, 0.32, 7.6, 'PLACEHOLDER — replace with applicable EBA / award', '2026-07-01');
+    const insEba = db.prepare('INSERT OR IGNORE INTO wage_rates (company_id, state, trade, classification, base_hourly, ot_1, ot_2, sat_mult, sun_mult, daily_allowances, oncost_pct, ordinary_hours, source, effective_from, steps, allowance_per_hour, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const b of branches) {
+      if (b.code === 'VIC') for (const x of require('../src/eba').vicFireRows()) insEba.run(c.id, x.state, x.trade, x.classification, x.base_hourly, x.ot_1, x.ot_2, x.sat_mult, x.sun_mult, x.daily_allowances, x.oncost_pct, x.ordinary_hours, x.source, x.effective_from, x.steps, x.allowance_per_hour, x.notes);
+      for (const [trade, classes] of Object.entries(CLASSES)) for (const cl of new Set(classes))
+        ins.run(c.id, b.code, trade, cl, r2((STATE_BASE[b.code] || 50) * (CLASS_MULT[cl] || 1)), 1.5, 2.0, 1.5, 2.0, 38.5, 0.32, 7.6, 'PLACEHOLDER — replace with applicable EBA / award', '2026-07-01');
+    }
 
     // ---- employment on existing users (by branch role) ----
     const members = db.prepare(`SELECT u.id, u.name, m.branch_id, m.role, b.code FROM users u JOIN branch_members m ON m.user_id = u.id JOIN branches b ON b.id = m.branch_id WHERE u.company_id = ? GROUP BY u.id`).all(c.id);
     const upd = db.prepare('UPDATE users SET employment_type = ?, trade = ?, classification = ?, home_branch_id = ?, annual_salary = ?, start_date = ? WHERE id = ? AND employment_type IS NULL');
     for (const m of members) {
-      const trade = /Mechanical/.test(m.name) ? 'Mechanical' : 'Fire';
+      const trade = /Mechanical/.test(m.name) ? 'Mechanical' : 'Wet fire';
       if (['branch_manager', 'pm', 'finance', 'estimator'].includes(m.role)) upd.run('salary', m.role === 'finance' ? 'Office' : trade, m.role === 'pm' ? 'Project Manager' : m.role === 'branch_manager' ? 'Branch Manager' : 'Office', m.branch_id, m.role === 'branch_manager' ? 195000 : m.role === 'pm' ? 145000 : 95000, '2024-02-05', m.id);
-      else upd.run('wages', trade, trade === 'Fire' ? 'Sprinkler fitter — Level 3' : 'Mechanical plumber', m.branch_id, null, '2023-08-14', m.id);
+      else upd.run('wages', trade, trade === 'Wet fire' ? 'Registered Sprinkler Fitter' : 'Mechanical plumber', m.branch_id, null, '2023-08-14', m.id);
     }
     // ---- add field staff (wages) to each branch: 3–6 tradespeople, granted as members on 1–2 jobs ----
     const addUser = db.prepare('INSERT OR IGNORE INTO users (company_id, email, name, initials, password_hash, employment_type, trade, classification, home_branch_id, start_date) VALUES (?,?,?,?,?,?,?,?,?,?)');
@@ -43,7 +47,7 @@ function seedPeople(db) {
       const count = Math.min(14, Math.max(4, Math.round(jobs.length * 1.6)));
       for (let i = 0; i < count; i++) {
         const name = `${FIRST[fi % FIRST.length]} ${LAST[(fi + Math.floor(fi / FIRST.length) * 3) % LAST.length]}`; fi++; // unique for the first 256 people
-        const job = jobs[i % jobs.length]; const trade = { fire: 'Fire', mechanical: 'Mechanical', electrical: 'Electrical', hydraulic: 'Hydraulic' }[job.discipline] || 'Fire';
+        const job = jobs[i % jobs.length]; const trade = ({ fire: i % 10 < 7 ? 'Wet fire' : 'Dry fire', mechanical: 'Mechanical', electrical: 'Electrical', hydraulic: 'Hydraulic' })[job.discipline] || 'Wet fire';
         const cls = CLASSES[trade][i % CLASSES[trade].length];
         const email = name.toLowerCase().replace(' ', '.') + '@' + domain;
         addUser.run(c.id, email, name, name.split(' ').map(w => w[0]).join(''), A.hashPassword('psg2026'), 'wages', trade, cls, b.id, '2025-03-10');

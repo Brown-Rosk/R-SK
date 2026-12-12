@@ -163,6 +163,7 @@ module.exports = (r) => {
     if ('name' in b) { const n = String(b.name).trim(); if (n.length < 2) throw new HttpError(400, 'Name required'); sets.push('name = ?'); vals.push(n); }
     if ('short_name' in b) { sets.push('short_name = ?'); vals.push(String(b.short_name || '').trim() || null); }
     if ('accounting' in b) { sets.push('accounting = ?'); vals.push(String(b.accounting || '').trim() || null); }
+    if ('po_approval_limit' in b) { const v = b.po_approval_limit === '' || b.po_approval_limit == null ? null : Math.max(0, +b.po_approval_limit || 0); sets.push('po_approval_limit = ?'); vals.push(v); }
     if ('disciplines' in b) { const d = Co.cleanList(b.disciplines, Co.DEFAULT_DISCIPLINES); sets.push('disciplines = ?'); vals.push(JSON.stringify(d)); sets.push('trades = ?'); vals.push(d.join(' · ')); }
     if ('trades' in b) { sets.push('trade_list = ?'); vals.push(JSON.stringify(Co.cleanList(b.trades, Co.DEFAULT_TRADES))); }
     if (!sets.length) throw new HttpError(400, 'Nothing to update');

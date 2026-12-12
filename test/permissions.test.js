@@ -192,7 +192,8 @@ test('timesheets: clock in/out costs against the state rate, approval flows to j
   assert.equal(made.hours, 9.6); assert.ok(!('cost' in made));
   const e = (await call(jb, '/api/timesheets/approvals?week=2026-11-02')).body.people.find(p => p.user_id === worker.id).entries.find(x => x.id === made.id); assert.ok(e.cost > 0);
   const rates = (await call(jb, '/api/rates')).body; const rate = rates.find(r => r.state === 'VIC' && r.trade === worker.trade && r.classification === worker.classification);
-  const expected = (7.6 * rate.base_hourly + 2 * rate.base_hourly * rate.ot_1 + rate.daily_allowances) * (1 + rate.oncost_pct);
+  const ord = Math.min(9.6, rate.ordinary_hours), ot1 = Math.min(9.6 - ord, 2), ot2 = 9.6 - ord - ot1; const base = rate.current_base;
+  const expected = (ord * base + ot1 * base * rate.ot_1 + ot2 * base * rate.ot_2 + rate.daily_allowances + 9.6 * (rate.allowance_per_hour || 0)) * (1 + rate.oncost_pct);
   assert.ok(Math.abs(e.cost - expected) < 0.05, `cost ${e.cost} vs ${expected}`);
   // cannot clock in to a job not granted
   assert.equal((await call(w, '/api/timesheets/clock-in', 'POST', { project_id: 3 })).status, 404);
@@ -465,14 +466,32 @@ test('purchase orders: raise, approval limit, issue, invoice moves committed to 
 
 test('labour schedule: plan per week, branch demand vs headcount, CTC from the plan', async () => {
   const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
-  const L = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L.weeks.length, 8); assert.ok(L.trades.includes('Fire')); assert.ok(L.rates.Fire > 0);
-  const cells = L.weeks.map(w => ({ week: w, trade: 'Fire', heads: 3 }));
-  assert.equal((await call(wade, '/api/projects/1/labour-plan', 'PUT', { cells })).body.saved, 8);
-  const L2 = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L2.grid.find(g => g.trade === 'Fire').weeks[0].heads, 3);
+  const L = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L.weeks.length, 8); assert.ok(L.trades.includes('Wet fire')); assert.ok(L.rates['Wet fire'] > 0);
+  const cells = L.weeks.flatMap(w => [{ week: w, trade: 'Wet fire', heads: 3 }, { week: w, trade: 'Dry fire', heads: 0 }]);
+  assert.equal((await call(wade, '/api/projects/1/labour-plan', 'PUT', { cells })).body.saved, 16);
+  const L2 = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L2.grid.find(g => g.trade === 'Wet fire').weeks[0].heads, 3);
   assert.ok(L2.plan_hours >= 8 * 3 * 38);
   const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
   const S = (await call(jb, '/api/labour-schedule?weeks=8')).body; const job = S.jobs.find(j => j.id === 1); assert.equal(job.weeks[0], 3); assert.ok(S.capacity_total > 0); assert.equal(S.demand.length, 8);
   const r = (await call(wade, '/api/projects/1/labour-plan/apply-ctc', 'POST', {})).body; assert.ok(r.ctc > 0);
   const R = (await call(wade, '/api/projects/1/cost-report')).body; const lab = R.mix.find(m => m.category === 'labour'); assert.ok(Math.abs(lab.ctc - r.ctc) < 2);
   const field = await login('jordan.nguyen@premiersg.com.au'); assert.equal((await call(field, '/api/labour-schedule')).status, 403);
+});
+
+test('purchase order is emailed to the supplier (outbox when no mail service) and marked issued', async () => {
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const codes = (await call(jb, '/api/projects/1/pos')).body.codes;
+  const po = (await call(jb, '/api/projects/1/pos', 'POST', { supplier: 'Mail Test Co', supplier_email: 'orders@mailtest.example', description: 'Valves', cost_code_id: codes[0].id, lines: [{ description: 'Valve', qty: 2, rate: 500 }] })).body;
+  assert.equal(po.supplier_email, 'orders@mailtest.example');
+  const early = await call(jb, `/api/pos/${po.id}/send`, 'POST', {}); assert.equal(early.status, 409); // must be approved first
+  await call(jb, `/api/pos/${po.id}/approve`, 'POST', {});
+  const sent = (await call(jb, `/api/pos/${po.id}/send`, 'POST', { message: 'Please deliver Tuesday' })).body;
+  assert.equal(sent.status, 'issued'); assert.equal(sent.sent_to, 'orders@mailtest.example'); assert.ok(['queued', 'sent'].includes(sent.mail.status));
+  const ob = (await call(jb, '/api/mail/outbox')).body; const m = ob.messages.find(x => x.entity_id === po.id); assert.ok(m); assert.match(m.subject, /PO-26-0417/);
+  const full = (await call(jb, `/api/mail/outbox/${m.id}`)).body; assert.match(full.html, /Please deliver Tuesday/); assert.match(full.html, /Valve/);
+  const sup = (await call(jb, '/api/pos/meta/suppliers')).body.find(s => s.name === 'Mail Test Co'); assert.equal(sup.email, 'orders@mailtest.example');
+  const rates = (await call(jb, '/api/rates')).body; const reg = rates.find(r => r.state === 'VIC' && r.trade === 'Wet fire' && /Registered Sprinkler Fitter/.test(r.classification));
+  assert.ok(reg && reg.steps_list.length === 4 && reg.current_base >= 59.83); assert.ok(rates.find(r => r.state === 'VIC' && r.trade === 'Dry fire'));
+  const imp = (await call(jb, '/api/rates/import', 'POST', { csv: 'State,Trade,Classification,Base hourly,Effective from\nVIC,Dry fire,EW5 test,60,2025-10-01\nVIC,Dry fire,EW5 test,63,2026-10-01' })).body; assert.equal(imp.imported, 1);
+  const ew = (await call(jb, '/api/rates')).body.find(r => r.classification === 'EW5 test'); assert.equal(ew.current_base, 63); assert.equal(ew.steps_list.length, 2);
 });

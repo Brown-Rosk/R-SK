@@ -226,6 +226,13 @@ function migrate(d) {
     updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (project_id, week_start, trade));`);
   ensureColumn(d, 'companies', 'po_approval_limit', 'REAL');
+  d.exec(`CREATE TABLE IF NOT EXISTS suppliers (id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), name TEXT NOT NULL, email TEXT, contact TEXT, phone TEXT, abn TEXT, note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (company_id, name))`);
+  ensureColumn(d, 'purchase_orders', 'supplier_email', 'TEXT'); ensureColumn(d, 'purchase_orders', 'sent_to', 'TEXT'); ensureColumn(d, 'purchase_orders', 'sent_at', 'TEXT');
+  require('./mail').ensureTable(d);
+  ensureColumn(d, 'wage_rates', 'steps', 'TEXT'); ensureColumn(d, 'wage_rates', 'allowance_per_hour', 'REAL NOT NULL DEFAULT 0'); ensureColumn(d, 'wage_rates', 'notes', 'TEXT');
+  // Fire is two trades under two EBAs: wet fire (sprinkler fitters, plumbing division) and dry fire (detection, electrical division)
+  d.exec(`UPDATE users SET trade = 'Wet fire' WHERE trade = 'Fire'; UPDATE wage_rates SET trade = 'Wet fire' WHERE trade = 'Fire'; UPDATE labour_plan SET trade = 'Wet fire' WHERE trade = 'Fire'; UPDATE companies SET trade_list = REPLACE(trade_list, '"Fire"', '"Wet fire","Dry fire"') WHERE trade_list LIKE '%"Fire"%'`);
   d.exec(`CREATE TABLE IF NOT EXISTS signup_invites (
     id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, note TEXT, trial_days INTEGER NOT NULL DEFAULT 30, plan TEXT NOT NULL DEFAULT 'trial',
     max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_by INTEGER REFERENCES users(id),

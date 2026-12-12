@@ -12,7 +12,9 @@ function seedPurchasing(db, { now = new Date() } = {}) {
   if (db.prepare('SELECT COUNT(*) n FROM purchase_orders').get().n) return { pos: 0, plans: 0 };
   const { projectSummary } = require('../src/routes/projects');
   const { mondayOf, weeksFrom } = require('../src/routes/labour');
-  const insPO = db.prepare('INSERT INTO purchase_orders (project_id, number, supplier, description, cost_code_id, amount, invoiced, status, expected_date, delivery, raised_by, raised_at, approved_by, approved_at, issued_at, closed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  const insPO = db.prepare('INSERT INTO purchase_orders (project_id, number, supplier, description, cost_code_id, amount, invoiced, status, expected_date, delivery, raised_by, raised_at, approved_by, approved_at, issued_at, closed_at, supplier_email, sent_to, sent_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  const emailOf = (supplier) => 'orders@' + supplier.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) + '.com.au';
+  const insSup = db.prepare('INSERT OR IGNORE INTO suppliers (company_id, name, email) VALUES (?,?,?)');
   const insL = db.prepare('INSERT INTO po_lines (po_id, description, qty, unit, rate, amount, sort) VALUES (?,?,?,?,?,?,?)');
   const insI = db.prepare('INSERT INTO po_invoices (po_id, invoice_no, amount, received_at, recorded_by) VALUES (?,?,?,?,?)');
   const insPlan = db.prepare('INSERT OR REPLACE INTO labour_plan (project_id, week_start, trade, heads, hours_per_head, updated_by) VALUES (?,?,?,?,38,?)');
@@ -37,8 +39,10 @@ function seedPurchasing(db, { now = new Date() } = {}) {
         if (status === 'issued') invoiced = Math.round(amount * (rnd() < 0.3 ? 0 : 0.3 + rnd() * 0.6) / 100) * 100; if (status === 'closed') invoiced = amount;
         const number = `PO-${p.number}-${String(db.prepare('SELECT COUNT(*) n FROM purchase_orders WHERE project_id = ?').get(p.id).n + 1).padStart(3, '0')}`;
         const expected = new Date(issuedAt.getTime() + (7 + rnd() * 40) * 86400000).toISOString().slice(0, 10);
+        const email = emailOf(supplier); const sent = ['issued', 'closed'].includes(status);
         const id = Number(insPO.run(p.id, number, supplier, desc, cc.id, amount, invoiced, status, expected, rnd() < 0.5 ? 'Site — deliver to loading dock, call PM 30 min ahead' : 'Collect from supplier', p.lead_pm_id, stamp(raised),
-          status === 'draft' ? null : (amount > 10000 ? approver : p.lead_pm_id), status === 'draft' ? null : stamp(approvedAt), ['issued', 'closed'].includes(status) ? stamp(issuedAt) : null, status === 'closed' ? stamp(new Date(issuedAt.getTime() + 30 * 86400000)) : null).lastInsertRowid);
+          status === 'draft' ? null : (amount > 10000 ? approver : p.lead_pm_id), status === 'draft' ? null : stamp(approvedAt), sent ? stamp(issuedAt) : null, status === 'closed' ? stamp(new Date(issuedAt.getTime() + 30 * 86400000)) : null, email, sent ? email : null, sent ? stamp(issuedAt) : null).lastInsertRowid);
+        insSup.run(db.prepare('SELECT company_id FROM branches WHERE id = ?').get(p.branch_id).company_id, supplier, email);
         // lines: 1–3
         const nl = 1 + Math.floor(rnd() * 3); let left = amount; const units = cat === 'plant' ? 'wk' : cat === 'subcontract' ? 'lot' : 'ea';
         for (let k = 0; k < nl; k++) { const amt = k === nl - 1 ? left : Math.round(left * (0.3 + rnd() * 0.4) / 100) * 100; left -= amt; const qty = cat === 'plant' ? 4 + Math.floor(rnd() * 8) : cat === 'subcontract' ? 1 : 10 + Math.floor(rnd() * 200); insL.run(id, nl === 1 ? desc : `${desc} — item ${k + 1}`, qty, units, Math.round(amt / qty * 100) / 100, amt, k); }
@@ -49,7 +53,7 @@ function seedPurchasing(db, { now = new Date() } = {}) {
       }
     }
     // ---- labour schedule: 16 weeks from this Monday, heads by trade following the remaining S-curve
-    const trades = { fire: ['Fire'], mechanical: ['Mechanical'], electrical: ['Electrical'], hydraulic: ['Hydraulic'] }[p.discipline] || ['Fire'];
+    const trades = { fire: ['Wet fire', 'Dry fire'], mechanical: ['Mechanical'], electrical: ['Electrical'], hydraulic: ['Hydraulic'] }[p.discipline] || ['Wet fire'];
     const crew = db.prepare("SELECT COUNT(*) n FROM project_access pa JOIN users u ON u.id = pa.user_id JOIN branch_members bm ON bm.user_id = u.id AND bm.branch_id = ? AND bm.role = 'field' WHERE pa.project_id = ? AND u.active = 1").get(p.branch_id, p.id).n;
     const peak = Math.max(1, crew || 0, Math.round((s.contract_total || 500000) / 1600000)); const weeks = weeksFrom(mondayOf(now), 52);
     const t0 = Date.parse(p.start_date), t1 = Date.parse(p.pc_date || p.start_date) + 30 * 86400000; const S = (x) => x - Math.sin(2 * Math.PI * x) / (2 * Math.PI);

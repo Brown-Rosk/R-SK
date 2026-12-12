@@ -2,6 +2,7 @@
 const { HttpError } = require('../http');
 const A = require('../auth');
 const { projectSummary } = require('./projects');
+const mail = require('../mail');
 
 // Purchase orders: draft -> (approve) approved -> (issue) issued -> (close) closed ; draft -> rejected -> draft
 // A PO is a commitment against one cost code; invoices received against it move money from committed to actual.
@@ -25,6 +26,9 @@ function load(ctx, id) {
   po.open = Math.max(0, po.amount - po.invoiced); po.gst = Math.round(po.amount * GST * 100) / 100; po.needs_senior = po.amount > limitFor(ctx);
   return { po, p };
 }
+function rememberSupplier(db, companyId, name, email) {
+  if (!name) return; db.prepare('INSERT INTO suppliers (company_id, name, email) VALUES (?,?,?) ON CONFLICT(company_id, name) DO UPDATE SET email = COALESCE(excluded.email, suppliers.email)').run(companyId, name, email && mail.validAddr(email) ? email.trim() : null);
+}
 function writeLines(db, poId, lines) {
   db.prepare('DELETE FROM po_lines WHERE po_id = ?').run(poId);
   const ins = db.prepare('INSERT INTO po_lines (po_id, description, qty, unit, rate, amount, sort) VALUES (?,?,?,?,?,?,?)');
@@ -35,6 +39,27 @@ function writeLines(db, poId, lines) {
 const listSql = `SELECT po.*, p.number project_number, p.name project_name, cc.code cost_code, cc.name cost_code_name, cc.category, ru.name raised_by_name, au.name approved_by_name,
   MAX(0, po.amount - po.invoiced) open FROM purchase_orders po JOIN projects p ON p.id = po.project_id LEFT JOIN cost_codes cc ON cc.id = po.cost_code_id
   LEFT JOIN users ru ON ru.id = po.raised_by LEFT JOIN users au ON au.id = po.approved_by`;
+
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const money = (n) => new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' }).format(n || 0);
+function poHtml(ctx, po, p, message) {
+  const rows = po.lines.map((l, i) => `<tr><td style="padding:6px 8px;border-bottom:1px solid #eee">${i + 1}</td><td style="padding:6px 8px;border-bottom:1px solid #eee">${esc(l.description)}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right">${l.qty}</td><td style="padding:6px 8px;border-bottom:1px solid #eee">${esc(l.unit || '')}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right">${money(l.rate)}</td><td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right">${money(l.amount)}</td></tr>`).join('');
+  return `<!doctype html><html><body style="font-family:Inter,Arial,sans-serif;color:#111;max-width:720px;margin:0 auto;padding:24px">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:12px;color:#666;letter-spacing:.06em;text-transform:uppercase">Purchase order</div><h1 style="margin:4px 0;font-size:24px">${esc(po.number)}</h1><div style="color:#666;font-size:13px">Issued ${new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}</div></div>
+  <div style="text-align:right"><b>${esc(ctx.company.name)}</b><br>${ctx.branch ? esc(ctx.branch.name) + '<br>' : ''}<span style="color:#666;font-size:13px">Job ${esc(p.number)} — ${esc(p.name)}</span></div></div>
+  ${message ? `<p style="background:#F8FAFC;border-left:3px solid #C8102E;padding:10px 12px">${esc(message).replace(/\n/g, '<br>')}</p>` : ''}
+  <table style="width:100%;font-size:14px;margin:16px 0"><tr><td style="vertical-align:top;width:50%"><div style="color:#666;font-size:12px">Supplier</div><b>${esc(po.supplier)}</b>${po.supplier_ref ? `<div style="font-size:13px">Your ref ${esc(po.supplier_ref)}</div>` : ''}</td><td style="vertical-align:top"><div style="color:#666;font-size:12px">Deliver</div>${po.expected_date ? `<b>${esc(po.expected_date)}</b><br>` : ''}<span style="font-size:13px">${esc(po.delivery || 'Site')}</span></td></tr></table>
+  <p><b>${esc(po.description)}</b></p>
+  <table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr style="background:#F3F4F6;text-align:left"><th style="padding:6px 8px">#</th><th style="padding:6px 8px">Description</th><th style="padding:6px 8px;text-align:right">Qty</th><th style="padding:6px 8px">Unit</th><th style="padding:6px 8px;text-align:right">Rate</th><th style="padding:6px 8px;text-align:right">Amount</th></tr></thead><tbody>${rows}
+  <tr><td colspan="5" style="padding:6px 8px;text-align:right"><b>Subtotal ex GST</b></td><td style="padding:6px 8px;text-align:right"><b>${money(po.amount)}</b></td></tr><tr><td colspan="5" style="padding:6px 8px;text-align:right;color:#666">GST 10%</td><td style="padding:6px 8px;text-align:right">${money(po.gst)}</td></tr><tr><td colspan="5" style="padding:6px 8px;text-align:right"><b>Total inc GST</b></td><td style="padding:6px 8px;text-align:right"><b>${money(po.amount + po.gst)}</b></td></tr></tbody></table>
+  ${po.note ? `<p style="color:#666;font-size:13px">${esc(po.note)}</p>` : ''}
+  <p style="color:#666;font-size:12px;border-top:1px solid #eee;padding-top:10px;margin-top:20px">Please quote the PO number on all delivery dockets and invoices. Invoices without a PO number will be returned. Goods remain subject to inspection on delivery. Payment terms 30 days from end of month unless agreed otherwise.<br>Raised by ${esc(po.raised_by_name || '')}${po.approved_by_name ? ` · approved by ${esc(po.approved_by_name)}` : ''} · reply to this email with any questions.</p></body></html>`;
+}
+function poText(ctx, po, p, message) {
+  return [`PURCHASE ORDER ${po.number}`, `${ctx.company.name}${ctx.branch ? ' — ' + ctx.branch.name : ''} · Job ${p.number} — ${p.name}`, '', message || '', `Supplier: ${po.supplier}${po.supplier_ref ? ' (your ref ' + po.supplier_ref + ')' : ''}`, `Deliver: ${po.expected_date || ''} ${po.delivery || 'Site'}`, '', po.description, '',
+    ...po.lines.map((l, i) => `${i + 1}. ${l.description} — ${l.qty} ${l.unit || ''} @ ${money(l.rate)} = ${money(l.amount)}`), '', `Subtotal ex GST ${money(po.amount)}`, `GST ${money(po.gst)}`, `Total inc GST ${money(po.amount + po.gst)}`, '',
+    'Please quote the PO number on all delivery dockets and invoices. Payment terms 30 days from end of month unless agreed otherwise.'].join('\n');
+}
 
 module.exports = (r) => {
   // Register for the branch (or the user's jobs)
@@ -60,8 +85,10 @@ module.exports = (r) => {
     const supplier = String(b.supplier || '').trim(); const description = String(b.description || '').trim(); if (!supplier || !description) throw new HttpError(400, 'Supplier and description are required');
     const ccId = b.cost_code_id ? Number(b.cost_code_id) : null; if (ccId && !ctx.db.prepare('SELECT 1 FROM cost_codes WHERE id = ? AND project_id = ?').get(ccId, p.id)) throw new HttpError(400, 'Cost code is not on this job');
     const number = nextNumber(ctx.db, p);
-    const info = ctx.db.prepare('INSERT INTO purchase_orders (project_id, number, supplier, supplier_ref, description, cost_code_id, amount, status, expected_date, delivery, note, raised_by) VALUES (?,?,?,?,?,?,0,?,?,?,?,?)')
-      .run(p.id, number, supplier, b.supplier_ref || null, description, ccId, 'draft', b.expected_date || null, b.delivery || null, b.note || null, ctx.user.id);
+    const email = b.supplier_email ? String(b.supplier_email).trim() : (ctx.db.prepare('SELECT email FROM suppliers WHERE company_id = ? AND name = ?').get(ctx.company.id, supplier) || {}).email || null;
+    const info = ctx.db.prepare('INSERT INTO purchase_orders (project_id, number, supplier, supplier_ref, description, cost_code_id, amount, status, expected_date, delivery, note, raised_by, supplier_email) VALUES (?,?,?,?,?,?,0,?,?,?,?,?,?)')
+      .run(p.id, number, supplier, b.supplier_ref || null, description, ccId, 'draft', b.expected_date || null, b.delivery || null, b.note || null, ctx.user.id, email);
+    rememberSupplier(ctx.db, ctx.company.id, supplier, email);
     const id = Number(info.lastInsertRowid); const total = writeLines(ctx.db, id, b.lines && b.lines.length ? b.lines : [{ description, qty: 1, rate: +b.amount || 0 }]);
     ctx.db.prepare('UPDATE purchase_orders SET amount = ? WHERE id = ?').run(total, id);
     A.audit(ctx, 'po.create', 'purchase_order', id, { project: p.number, number, supplier, amount: total });
@@ -71,7 +98,8 @@ module.exports = (r) => {
     const { po, p } = load(ctx, ctx.params.id); A.requireWrite(ctx, p); const b = ctx.body || {};
     if (!['draft', 'rejected'].includes(po.status)) throw new HttpError(409, `A ${po.status} purchase order cannot be edited — raise a new one or close it`);
     const sets = []; const vals = [];
-    for (const k of ['supplier', 'supplier_ref', 'description', 'expected_date', 'delivery', 'note']) if (b[k] !== undefined) { sets.push(`${k} = ?`); vals.push(b[k] === '' ? null : String(b[k])); }
+    for (const k of ['supplier', 'supplier_ref', 'supplier_email', 'description', 'expected_date', 'delivery', 'note']) if (b[k] !== undefined) { sets.push(`${k} = ?`); vals.push(b[k] === '' ? null : String(b[k])); }
+    if (b.supplier || b.supplier_email) rememberSupplier(ctx.db, ctx.company.id, b.supplier || po.supplier, b.supplier_email);
     if (b.cost_code_id !== undefined) { const ccId = b.cost_code_id ? Number(b.cost_code_id) : null; if (ccId && !ctx.db.prepare('SELECT 1 FROM cost_codes WHERE id = ? AND project_id = ?').get(ccId, p.id)) throw new HttpError(400, 'Cost code is not on this job'); sets.push('cost_code_id = ?'); vals.push(ccId); }
     if (b.lines) { const total = writeLines(ctx.db, po.id, b.lines); sets.push('amount = ?'); vals.push(total); }
     if (po.status === 'rejected') { sets.push("status = 'draft'"); sets.push('rejected_reason = NULL'); }
@@ -116,6 +144,24 @@ module.exports = (r) => {
     A.audit(ctx, 'po.invoice', 'purchase_order', po.id, { number: po.number, amount, invoice_no: b.invoice_no });
     return load(ctx, po.id).po;
   });
-  r.get('/api/pos/meta/suppliers', A.requireBranch, (ctx) => ctx.db.prepare('SELECT supplier, COUNT(*) n FROM purchase_orders po JOIN projects p ON p.id = po.project_id JOIN branches b ON b.id = p.branch_id WHERE b.company_id = ? GROUP BY supplier ORDER BY n DESC LIMIT 50').all(ctx.company.id).map(x => x.supplier));
+  r.get('/api/pos/meta/suppliers', A.requireBranch, (ctx) => ctx.db.prepare('SELECT s.name, s.email, (SELECT COUNT(*) FROM purchase_orders po JOIN projects p ON p.id = po.project_id JOIN branches b ON b.id = p.branch_id WHERE b.company_id = s.company_id AND po.supplier = s.name) n FROM suppliers s WHERE s.company_id = ? ORDER BY n DESC, s.name LIMIT 100').all(ctx.company.id));
+  r.get('/api/mail/status', A.requireUser, () => ({ provider: mail.provider(), from: mail.from(), live: mail.provider() !== 'outbox' }));
+  r.get('/api/mail/outbox', A.requireUser, (ctx) => { if (!(ctx.user.is_group_admin || ['branch_manager', 'finance'].includes(ctx.role))) throw new HttpError(403, 'Managers only'); return { provider: mail.provider(), from: mail.from(), messages: ctx.db.prepare('SELECT m.id, m.entity, m.entity_id, m.to_addr, m.cc_addr, m.subject, m.status, m.provider, m.error, m.created_at, m.sent_at, u.name sent_by_name FROM mail_outbox m LEFT JOIN users u ON u.id = m.sent_by WHERE m.company_id = ? ORDER BY m.id DESC LIMIT 100').all(ctx.company.id) }; });
+  r.get('/api/mail/outbox/:id', A.requireUser, (ctx) => { if (!(ctx.user.is_group_admin || ['branch_manager', 'finance', 'pm'].includes(ctx.role))) throw new HttpError(403, 'Managers only'); const m = ctx.db.prepare('SELECT * FROM mail_outbox WHERE id = ? AND company_id = ?').get(ctx.params.id, ctx.company.id); if (!m) throw new HttpError(404, 'Not found'); return m; });
+
+  // Send the PO to the supplier: emails the order, marks it issued and records who it went to
+  r.post('/api/pos/:id/send', A.requireBranch, async (ctx) => {
+    const { po, p } = load(ctx, ctx.params.id); A.requireWrite(ctx, p); const b = ctx.body || {};
+    if (!['approved', 'issued'].includes(po.status)) throw new HttpError(409, po.status === 'draft' ? 'Approve the purchase order before sending it' : 'This purchase order is closed');
+    const to = String(b.to || po.supplier_email || '').trim(); if (!mail.validAddr(to)) throw new HttpError(400, 'Supplier email address required');
+    const cc = b.cc && mail.validAddr(b.cc) ? String(b.cc).trim() : null;
+    const html = poHtml(ctx, po, p, b.message); const text = poText(ctx, po, p, b.message);
+    const m = await mail.send(ctx.db, { company_id: ctx.company.id, entity: 'purchase_order', entity_id: po.id, to, cc, subject: `Purchase order ${po.number} — ${ctx.company.name} — ${po.project_number}`, html, text, reply_to: ctx.user.email, sent_by: ctx.user.id });
+    if (m.status === 'failed') throw new HttpError(502, `Email failed: ${m.error}`);
+    ctx.db.prepare("UPDATE purchase_orders SET status = 'issued', issued_at = COALESCE(issued_at, datetime('now')), sent_to = ?, sent_at = datetime('now'), supplier_email = COALESCE(supplier_email, ?) WHERE id = ?").run(to, to, po.id);
+    rememberSupplier(ctx.db, ctx.company.id, po.supplier, to);
+    A.audit(ctx, 'po.send', 'purchase_order', po.id, { number: po.number, to, status: m.status, provider: m.provider });
+    return { ...load(ctx, po.id).po, mail: { status: m.status, provider: m.provider } };
+  });
 };
 module.exports.DEFAULT_LIMIT = DEFAULT_LIMIT; module.exports.GST = GST;

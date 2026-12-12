@@ -4,23 +4,34 @@
 const { HttpError } = require('../http');
 const A = require('../auth');
 
-const TRADES = ['Fire', 'Mechanical', 'Electrical', 'Hydraulic', 'Office'];
+const TRADES = ['Wet fire', 'Dry fire', 'Mechanical', 'Electrical', 'Hydraulic', 'Office'];
+const EBA = require('../eba');
 const EMPLOYMENT = ['wages', 'salary', 'contractor'];
 const LABOUR_CODE = { fire: '20', mechanical: '20', electrical: '20', hydraulic: '20' }; // labour cost code per discipline (branch templates use 20/30)
 
 function stateOf(ctx, branchId) { return ctx.db.prepare('SELECT code FROM branches WHERE id = ?').get(branchId)?.code; }
 
-function rateFor(db, companyId, state, trade, classification) {
-  return db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification = ?').get(companyId, state, trade, classification)
+function upsertRate(db) {
+  return db.prepare(`INSERT INTO wage_rates (company_id, state, trade, classification, base_hourly, ot_1, ot_2, sat_mult, sun_mult, daily_allowances, oncost_pct, ordinary_hours, source, effective_from, steps, allowance_per_hour, notes)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id, state, trade, classification) DO UPDATE SET base_hourly=excluded.base_hourly, ot_1=excluded.ot_1, ot_2=excluded.ot_2, sat_mult=excluded.sat_mult,
+    sun_mult=excluded.sun_mult, daily_allowances=excluded.daily_allowances, oncost_pct=excluded.oncost_pct, ordinary_hours=excluded.ordinary_hours, source=excluded.source, effective_from=excluded.effective_from, steps=excluded.steps, allowance_per_hour=excluded.allowance_per_hour, notes=excluded.notes`);
+}
+function withSteps(row) { const today = new Date().toISOString().slice(0, 10); let steps = null; try { steps = row.steps ? JSON.parse(row.steps) : null; } catch (e) { steps = null; }
+  const cur = EBA.currentBase(row, today); const next = steps ? EBA.nextStep(steps, today) : null; const loaded = (cur * (1 + row.oncost_pct)) + (row.allowance_per_hour || 0) + (row.daily_allowances || 0) / (row.ordinary_hours || 7.6) * (1 + row.oncost_pct);
+  return { ...row, steps_list: steps, current_base: cur, next_step: next, loaded_hourly: Math.round(loaded * 100) / 100, indicative: /indicative/i.test(row.source || '') }; }
+function rateFor(db, companyId, state, trade, classification, date) {
+  const row = db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification = ?').get(companyId, state, trade, classification)
     || db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? ORDER BY base_hourly LIMIT 1').get(companyId, state, trade)
     || null;
+  if (row) row.base_hourly = EBA.currentBase(row, date); // the EBA step in force on the day
+  return row;
 }
 
 // Split a day's hours into ordinary / OT1 / OT2 and cost them. Salaried staff: hourly equivalent of salary (52 wks × 38 h), no OT loading.
 function costEntry(db, ctx, user, e) {
   const dow = new Date(e.work_date + 'T00:00:00Z').getUTCDay();
   const state = stateOf(ctx, user.home_branch_id || ctx.branch?.id) || ctx.branch?.code;
-  const rate = rateFor(db, ctx.company.id, state, user.trade || 'Fire', user.classification || '');
+  const rate = rateFor(db, ctx.company.id, state, user.trade || 'Wet fire', user.classification || '', e.work_date);
   const ordHours = rate ? rate.ordinary_hours : 7.6;
   let ordinary = 0, ot1 = 0, ot2 = 0;
   const h = e.hours;
@@ -35,7 +46,8 @@ function costEntry(db, ctx, user, e) {
   const oncost = rate ? rate.oncost_pct : 0.32;
   const allowances = rate && user.employment_type !== 'salary' && h > 0 ? rate.daily_allowances : 0;
   const m1 = rate ? rate.ot_1 : 1.5, m2 = rate ? rate.ot_2 : 2.0;
-  const wages = ordinary * base + ot1 * base * m1 + ot2 * base * m2 + allowances;
+  const siteAllow = rate && user.employment_type !== 'salary' ? h * (rate.allowance_per_hour || 0) : 0; // service / testing / site allowance per hour worked
+  const wages = ordinary * base + ot1 * base * m1 + ot2 * base * m2 + allowances + siteAllow;
   const cost = wages * (1 + oncost);
   return { ordinary_hours: r2(ordinary), ot1_hours: r2(ot1), ot2_hours: r2(ot2), rate_used: r2(base), cost: r2(cost), rate_found: !!rate };
 }
@@ -44,7 +56,7 @@ const r2 = (x) => Math.round(x * 100) / 100;
 const LEAVE = { rdo: { label: 'RDO', paid: true }, annual: { label: 'Annual leave', paid: true }, sick: { label: 'Sick / carer\'s leave', paid: true, cert: true }, lwop: { label: 'Leave without pay', paid: false }, standdown: { label: 'Stand down (inclement weather / no work)', paid: true } };
 function costRow(db, ctx, user, e) {
   const state = stateOf(ctx, user.home_branch_id || ctx.branch?.id) || ctx.branch?.code;
-  const rate = rateFor(db, ctx.company.id, state, user.trade || 'Fire', user.classification || '');
+  const rate = rateFor(db, ctx.company.id, state, user.trade || 'Wet fire', user.classification || '');
   let base; if (user.hourly_rate_override) base = user.hourly_rate_override; else if (user.employment_type === 'salary' && user.annual_salary) base = user.annual_salary / (52 * 38); else base = rate ? rate.base_hourly : 0;
   const oncost = rate ? rate.oncost_pct : 0.32; const m1 = rate ? rate.ot_1 : 1.5, m2 = rate ? rate.ot_2 : 2.0; const h = e.hours;
   if (e.entry_type && e.entry_type !== 'work') { const paid = LEAVE[e.entry_type]?.paid; return { ordinary_hours: r2(h), ot1_hours: 0, ot2_hours: 0, rate_used: r2(base), cost: paid ? r2(h * base * (1 + oncost)) : 0, rate_found: !!rate }; }
@@ -106,17 +118,42 @@ module.exports = (r) => {
   r.get('/api/rates', A.requireUser, (ctx) => {
     if (!ctx.company) throw new HttpError(403, 'Choose a company first');
     if (!(ctx.user.is_group_admin || ['branch_manager', 'finance', 'pm', 'supervisor', 'estimator'].includes(ctx.role))) throw new HttpError(403, 'Wage rates are visible to managers only');
-    return ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? ORDER BY state, trade, base_hourly').all(ctx.company.id);
+    return ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? ORDER BY state, trade, base_hourly').all(ctx.company.id).map(withSteps);
+  });
+  r.post('/api/rates/load-eba', A.requireUser, (ctx) => {
+    if (!(ctx.user.is_group_admin || ctx.role === 'branch_manager')) throw new HttpError(403, 'Directors or Branch Managers');
+    const state = String((ctx.body || {}).state || 'VIC').toUpperCase(); if (state !== 'VIC') throw new HttpError(400, 'Built-in EBA tables are available for VIC only — import a CSV for other states');
+    const rows = EBA.vicFireRows(); const up = upsertRate(ctx.db); let n = 0;
+    for (const x of rows) { up.run(ctx.company.id, x.state, x.trade, x.classification, x.base_hourly, x.ot_1, x.ot_2, x.sat_mult, x.sun_mult, x.daily_allowances, x.oncost_pct, x.ordinary_hours, x.source, x.effective_from, x.steps, x.allowance_per_hour, x.notes); n++; }
+    A.audit(ctx, 'rates.load_eba', 'company', ctx.company.id, { state, n }); return { loaded: n };
+  });
+  // CSV: state, trade, classification, base_hourly, effective_from [, ot_1, ot_2, sat_mult, sun_mult, daily_allowances, allowance_per_hour, oncost_pct, ordinary_hours, source]
+  // Several rows for one classification with different effective_from dates become that classification's dated steps.
+  r.post('/api/rates/import', A.requireUser, (ctx) => {
+    if (!(ctx.user.is_group_admin || ctx.role === 'branch_manager')) throw new HttpError(403, 'Directors or Branch Managers');
+    const { parseCsv, headerMap, num } = require('./projects'); const all = parseCsv(String((ctx.body || {}).csv || '')); if (all.length < 2) throw new HttpError(400, 'CSV needs a header row and at least one line'); const headers = all[0], rows = all.slice(1);
+    const hm = headerMap(headers, { state: ['state', 'branch'], trade: ['trade'], classification: ['classification', 'class', 'grade', 'level'], base_hourly: ['basehourly', 'base', 'hourly', 'rate', 'hourlyrate'], effective_from: ['effectivefrom', 'from', 'date', 'effective'], ot_1: ['ot1', 'overtime1', 'timeandahalf'], ot_2: ['ot2', 'overtime2', 'doubletime'], sat_mult: ['sat', 'saturday'], sun_mult: ['sun', 'sunday'], daily_allowances: ['dailyallowances', 'allowances', 'faresandtravel', 'fares'], allowance_per_hour: ['allowanceperhour', 'siteallowance', 'perhour'], oncost_pct: ['oncost', 'oncostpct', 'oncosts'], ordinary_hours: ['ordinaryhours', 'ordhours', 'hoursperday'], source: ['source', 'agreement', 'eba'] });
+    for (const k of ['state', 'trade', 'classification', 'base_hourly']) if (hm[k] == null) throw new HttpError(400, `Could not find a ${k.replace('_', ' ')} column`);
+    const groups = new Map(); const problems = [];
+    rows.forEach((r, i) => { const key = [String(r[hm.state]).trim().toUpperCase(), String(r[hm.trade]).trim(), String(r[hm.classification]).trim()].join('|'); const base = num(r[hm.base_hourly]); if (!(base > 0)) { problems.push(`Row ${i + 2}: base rate "${r[hm.base_hourly]}" is not a number`); return; }
+      const g = groups.get(key) || { steps: [], row: r }; g.steps.push({ from: hm.effective_from != null && r[hm.effective_from] ? String(r[hm.effective_from]).trim().slice(0, 10) : '2000-01-01', base }); if (hm.effective_from == null || !r[hm.effective_from] || g.steps.length === 1) g.row = r; groups.set(key, g); });
+    if (problems.length) throw new HttpError(400, problems.slice(0, 5).join('; '));
+    if ((ctx.body || {}).dry_run) return { imported: groups.size, classifications: [...groups.keys()], dry_run: true };
+    const up = upsertRate(ctx.db); let n = 0; const today = new Date().toISOString().slice(0, 10);
+    for (const [key, g] of groups) { const [state, trade, cls] = key.split('|'); g.steps.sort((a, b) => a.from < b.from ? -1 : 1); const r = g.row; const g2 = (k, d) => hm[k] != null && r[hm[k]] !== '' && r[hm[k]] != null ? num(r[hm[k]]) : d;
+      let cur = g.steps[0]; for (const st of g.steps) if (st.from <= today) cur = st;
+      up.run(ctx.company.id, state, trade, cls, cur.base, g2('ot_1', 1.5), g2('ot_2', 2), g2('sat_mult', 1.5), g2('sun_mult', 2), g2('daily_allowances', 0), g2('oncost_pct', 0.32), g2('ordinary_hours', 7.6), hm.source != null && r[hm.source] ? String(r[hm.source]) : `Imported by ${ctx.user.name}`, cur.from, JSON.stringify(g.steps), g2('allowance_per_hour', 0), null); n++; }
+    A.audit(ctx, 'rates.import', 'company', ctx.company.id, { n }); return { imported: n, classifications: [...groups.keys()] };
   });
   r.put('/api/rates', A.requireUser, (ctx) => {
     if (!(ctx.user.is_group_admin || ctx.role === 'branch_manager')) throw new HttpError(403, 'Directors or Branch Managers');
-    const up = ctx.db.prepare(`INSERT INTO wage_rates (company_id, state, trade, classification, base_hourly, ot_1, ot_2, sat_mult, sun_mult, daily_allowances, oncost_pct, ordinary_hours, source, effective_from)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id, state, trade, classification) DO UPDATE SET base_hourly=excluded.base_hourly, ot_1=excluded.ot_1, ot_2=excluded.ot_2, sat_mult=excluded.sat_mult,
-      sun_mult=excluded.sun_mult, daily_allowances=excluded.daily_allowances, oncost_pct=excluded.oncost_pct, ordinary_hours=excluded.ordinary_hours, source=excluded.source, effective_from=excluded.effective_from`);
-    for (const x of ctx.body.rates || []) { if (!x.state || !x.trade || !x.classification) continue; up.run(ctx.company.id, x.state.toUpperCase(), x.trade, x.classification, +x.base_hourly || 0, +x.ot_1 || 1.5, +x.ot_2 || 2, +x.sat_mult || 1.5, +x.sun_mult || 2, +x.daily_allowances || 0, +x.oncost_pct || 0.32, +x.ordinary_hours || 7.6, x.source || null, x.effective_from || null); }
+    const up = upsertRate(ctx.db);
+    for (const x of ctx.body.rates || []) { if (!x.state || !x.trade || !x.classification) continue; const old = ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification = ?').get(ctx.company.id, x.state.toUpperCase(), x.trade, x.classification);
+      const keepSteps = old && old.steps && Math.abs(EBA.currentBase(old) - (+x.base_hourly || 0)) < 0.005; // base untouched: keep the dated steps and source
+      up.run(ctx.company.id, x.state.toUpperCase(), x.trade, x.classification, +x.base_hourly || 0, +x.ot_1 || 1.5, +x.ot_2 || 2, +x.sat_mult || 1.5, +x.sun_mult || 2, +x.daily_allowances || 0, +x.oncost_pct || 0.32, +x.ordinary_hours || 7.6, keepSteps ? old.source : (x.source || null), keepSteps ? old.effective_from : (x.effective_from || null), keepSteps ? old.steps : null, x.allowance_per_hour != null ? +x.allowance_per_hour || 0 : (old ? old.allowance_per_hour : 0), old ? old.notes : null); }
     if (ctx.body.delete_ids?.length) ctx.db.prepare(`DELETE FROM wage_rates WHERE company_id = ? AND id IN (${ctx.body.delete_ids.map(() => '?').join(',')})`).run(ctx.company.id, ...ctx.body.delete_ids);
     A.audit(ctx, 'rates.update', 'company', ctx.company.id, { n: (ctx.body.rates || []).length });
-    return ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? ORDER BY state, trade, base_hourly').all(ctx.company.id);
+    return ctx.db.prepare('SELECT * FROM wage_rates WHERE company_id = ? ORDER BY state, trade, base_hourly').all(ctx.company.id).map(withSteps);
   });
 
   // ---- my timesheet: today + this week, clock in/out ----
