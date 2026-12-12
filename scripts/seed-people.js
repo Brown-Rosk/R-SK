@@ -53,17 +53,19 @@ function seedPeople(db) {
     }
     // ---- timesheets: 8 weeks for every wages employee on their granted jobs ----
     const wages = db.prepare(`SELECT u.id, u.trade, u.classification, u.home_branch_id, b.code state FROM users u JOIN branches b ON b.id = u.home_branch_id WHERE u.company_id = ? AND u.employment_type = 'wages'`).all(c.id);
-    const insTs = db.prepare('INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status, approved_by, approved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const insTs = db.prepare(`INSERT INTO timesheet_entries (user_id, project_id, work_date, start_time, end_time, break_min, hours, ordinary_hours, ot1_hours, ot2_hours, rate_used, cost, status, approved_by, approved_at, entry_type, pay_class) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'work','nt')`);
     const rateOf = db.prepare('SELECT * FROM wage_rates WHERE company_id = ? AND state = ? AND trade = ? AND classification = ?');
-    const start = new Date('2026-09-07T00:00:00Z'); // Monday, 8 weeks before the demo week
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const tm = new Date(); tm.setUTCHours(0, 0, 0, 0); tm.setUTCDate(tm.getUTCDate() - ((tm.getUTCDay() + 6) % 7)); const thisMon = tm.toISOString().slice(0, 10); tm.setUTCDate(tm.getUTCDate() - 7); const lastMon = tm.toISOString().slice(0, 10); // history runs to yesterday; seed-today adds today
+    const start = new Date(Date.now() - 86400000); start.setUTCHours(0, 0, 0, 0); start.setUTCDate(start.getUTCDate() - 69 - ((start.getUTCDay() + 6) % 7)); // a Monday ~10 weeks back
     for (const w of wages) {
       const jobs = db.prepare('SELECT project_id FROM project_access WHERE user_id = ?').all(w.id).map(x => x.project_id); if (!jobs.length) continue;
       const rate = rateOf.get(c.id, w.state, w.trade, w.classification) || { base_hourly: 50, ot_1: 1.5, ot_2: 2, daily_allowances: 38.5, oncost_pct: 0.32, ordinary_hours: 7.6 };
       const bm = db.prepare("SELECT user_id FROM branch_members WHERE branch_id = ? AND role = 'branch_manager' LIMIT 1").get(w.home_branch_id)?.user_id;
-      for (let d = 0; d < 59; d++) {
+      for (let d = 0; d < 80; d++) {
         const day = new Date(start); day.setUTCDate(day.getUTCDate() + d); const dow = day.getUTCDay(); const iso = day.toISOString().slice(0, 10);
-        if (iso > '2026-11-04') break;
-        if (dow === 0) continue; if (dow === 6 && rnd() > 0.25) continue; if (rnd() < (iso === '2026-11-04' ? 0.12 : 0.05)) continue; // odd day off; ~12% away on the demo day
+        if (iso > yesterday) break;
+        if (dow === 0) continue; if (dow === 6 && rnd() > 0.25) continue; if (rnd() < 0.05) continue; // odd day off
         const job = jobs[Math.floor(rnd() * jobs.length)];
         const hours = dow === 6 ? r2(between(4, 6)) : r2(between(7.6, rnd() < 0.3 ? 10 : 8.1));
         let ord = 0, ot1 = 0, ot2 = 0;
@@ -71,9 +73,9 @@ function seedPeople(db) {
         const wagesAmt = ord * rate.base_hourly + ot1 * rate.base_hourly * rate.ot_1 + ot2 * rate.base_hourly * rate.ot_2 + rate.daily_allowances;
         const cost = r2(wagesAmt * (1 + rate.oncost_pct));
         const startT = '06:' + (rnd() < 0.5 ? '30' : '45'); const endMin = 6 * 60 + 30 + Math.round((hours + 0.5) * 60); const endT = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
-        const thisWeek = iso >= '2026-11-02'; const lastWeek = iso >= '2026-10-26' && iso < '2026-11-02';
+        const thisWeek = iso >= thisMon; const lastWeek = iso >= lastMon && iso < thisMon;
         const status = thisWeek ? 'open' : lastWeek ? (rnd() < 0.7 ? 'submitted' : 'approved') : 'approved';
-        insTs.run(w.id, job, iso, startT, endT, 30, hours, r2(ord), r2(ot1), r2(ot2), rate.base_hourly, cost, status, status === 'approved' ? bm : null, status === 'approved' ? iso + ' 17:30:00' : null);
+        insTs.run(w.id, job, iso, null, null, 0, hours, r2(ord), r2(ot1), r2(ot2), rate.base_hourly, cost, status, status === 'approved' ? bm : null, status === 'approved' ? iso + ' 17:30:00' : null);
       }
     }
     // Seeded cost-code actuals already include labour; don't overwrite them with the (smaller) 8-week timesheet total.
@@ -89,7 +91,7 @@ function seedPeople(db) {
         if (!sup) continue;
         const nTalks = 1 + Math.floor(rnd() * 3);
         for (let k = 0; k < nTalks; k++) {
-          const day = new Date('2026-11-03T00:00:00Z'); day.setUTCDate(day.getUTCDate() - Math.floor(rnd() * 42)); if (day.getUTCDay() === 0) day.setUTCDate(day.getUTCDate() - 1);
+          const day = new Date(Date.now() - 86400000); day.setUTCHours(0, 0, 0, 0); day.setUTCDate(day.getUTCDate() - Math.floor(rnd() * 42)); if (day.getUTCDay() === 0) day.setUTCDate(day.getUTCDate() - 1);
           const topic = TOPICS[Math.floor(rnd() * TOPICS.length)];
           const att = crew.filter(() => rnd() < 0.85).map(u => ({ id: u.id, name: u.name, signed: true }));
           insTalk.run(j.id, day.toISOString().slice(0, 10), topic, sup, 'Delivered at pre-start. All attendees signed the sheet.', topic.includes('heights') ? 'Falls from height; dropped objects' : topic.includes('Hot') ? 'Ignition of combustibles; burns' : null, rnd() < 0.4 ? 'Replace damaged harness — ordered' : null, JSON.stringify(att), att.length, day.toISOString().slice(0, 10) + ' 06:45:00');

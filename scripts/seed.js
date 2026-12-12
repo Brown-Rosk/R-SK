@@ -169,9 +169,11 @@ function seed(db) {
     db.prepare("UPDATE projects SET discipline = 'mechanical' WHERE number IN ('26-0438')").run();
     db.prepare("UPDATE projects SET discipline = 'electrical' WHERE number IN ('26-0449')").run();
     require('./seed-people').seedPeople(db);
+    { const { guessCategory } = require('../src/costcats'); const u = db.prepare('UPDATE cost_codes SET category = ? WHERE id = ?'); for (const c of db.prepare('SELECT id, code, name FROM cost_codes WHERE category IS NULL').all()) u.run(guessCategory(c.name, c.code), c.id); }
     require('./seed-forecast').seedForecast(db);
     require('./seed-reviews').seedReviews(db, { months: 12 });
     require('./seed-swms').seedSwms(db);
+    require('./seed-purchasing').seedPurchasing(db);
     db.prepare("INSERT INTO audit_log (user_id, branch_id, action, detail) VALUES (NULL, ?, 'seed', 'Sample data loaded')").run(B.VIC);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }

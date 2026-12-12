@@ -15,7 +15,7 @@ function projectSummary(db, p) {
   const cl = db.prepare(`SELECT COALESCE(SUM(l.this_claim),0) claimed, COUNT(DISTINCT CASE WHEN c.status='certified' THEN c.id END) certified_n
     FROM claims c JOIN claim_lines l ON l.claim_id = c.id WHERE c.project_id = ? AND c.status IN ('served','certified')`).get(p.id);
   // Forecast final cost per code = actual + cost to complete once reviewed; until then the manual forecast (or budget) stands.
-  const cc = db.prepare(`SELECT COALESCE(SUM(budget),0) budget, COALESCE(SUM(committed),0) committed, COALESCE(SUM(actual),0) actual,
+  const cc = db.prepare(`SELECT COALESCE(SUM(budget),0) budget, COALESCE(SUM(committed),0) + COALESCE(SUM(${PO_OPEN_SQL}),0) committed, COALESCE(SUM(${PO_OPEN_SQL}),0) po_open, COALESCE(SUM(actual),0) actual,
     COALESCE(SUM(${FORECAST_SQL}),0) forecast, COALESCE(SUM(CASE WHEN ctc IS NOT NULL THEN ctc ELSE MAX(0, ${FORECAST_SQL} - actual) END),0) ctc,
     SUM(CASE WHEN ctc IS NULL THEN 1 ELSE 0 END) unreviewed, MAX(reviewed_at) reviewed_at FROM cost_codes WHERE project_id = ?`).get(p.id);
   const contract_total = p.contract_value + vo.approved;
@@ -27,6 +27,8 @@ function projectSummary(db, p) {
     last_review: last ? { period: last.period, forecast_margin_pct: last.forecast_margin_pct, forecast: last.forecast, margin_move: forecast_margin_pct != null && last.forecast_margin_pct != null ? forecast_margin_pct - last.forecast_margin_pct : null } : null };
 }
 // Forecast final cost for one cost code (SQL fragment).
+// Open commitments on purchase orders against the code (approved or issued, less what has been invoiced)
+const PO_OPEN_SQL = "(SELECT COALESCE(SUM(MAX(0, po.amount - po.invoiced)),0) FROM purchase_orders po WHERE po.cost_code_id = cost_codes.id AND po.status IN ('approved','issued'))";
 const FORECAST_SQL = 'CASE WHEN ctc IS NOT NULL THEN actual + ctc WHEN forecast > 0 THEN forecast ELSE budget END';
 function money0(n) { n = Number(n) || 0; return n >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? '$' + Math.round(n / 1e3) + 'k' : '$' + Math.round(n); }
 function parseCsv(text) {
@@ -113,7 +115,7 @@ module.exports = (r) => {
     A.audit(ctx, 'project.cost_codes', 'project', p.id);
     return costCodes(ctx.db, p.id);
   });
-  function costCodes(db, pid) { return db.prepare(`SELECT *, ${FORECAST_SQL} forecast_final FROM cost_codes WHERE project_id = ? ORDER BY code`).all(pid); }
+  function costCodes(db, pid) { return db.prepare(`SELECT *, ${FORECAST_SQL} forecast_final, ${PO_OPEN_SQL} po_open, committed + ${PO_OPEN_SQL} committed_total FROM cost_codes WHERE project_id = ? ORDER BY code`).all(pid); }
 
   // Cost report: codes with forecast final, plus review history and the margin bridge.
   r.get('/api/projects/:id/cost-report', A.requireBranch, (ctx) => {
@@ -278,4 +280,4 @@ module.exports = (r) => {
 };
 
 module.exports.projectSummary = projectSummary;
-module.exports.parseCsv = parseCsv; module.exports.headerMap = headerMap; module.exports.num = num; module.exports.FORECAST_SQL = FORECAST_SQL;
+module.exports.parseCsv = parseCsv; module.exports.headerMap = headerMap; module.exports.num = num; module.exports.FORECAST_SQL = FORECAST_SQL; module.exports.PO_OPEN_SQL = PO_OPEN_SQL;

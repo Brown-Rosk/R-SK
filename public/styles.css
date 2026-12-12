@@ -160,3 +160,12 @@ textarea.in{height:auto;padding:10px 12px;min-height:80px;resize:vertical}
 .tl.onsite{grid-template-columns:auto 1fr auto auto;color:var(--muted)}.tl.locked .in{background:#F3F4F6}.tla{display:flex;gap:8px;margin-top:4px}.tsfoot{display:flex;flex-direction:column;gap:10px}
 @media (max-width:760px){.tl,.tl.leave{grid-template-columns:1fr 1fr}.tl .job{grid-column:1/-1}.tsweek select{min-width:0;flex:1 1 100%}}
 .tl .btn{width:auto;justify-self:start;padding:0 10px;height:36px}.tl [data-rm]{justify-self:end}@media (max-width:760px){.tl .tlh{justify-self:start}.tl [data-rm]{justify-self:end}.tsweek select{max-width:100%}}
+
+/* purchase orders */
+.pohead{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.poco{text-align:right}.poterms{border-top:1px solid var(--line);padding-top:10px;margin-top:16px}
+@media print{body *{visibility:hidden}.podoc,.podoc *{visibility:visible}.podoc{position:absolute;left:0;top:0;width:100%;border:0;box-shadow:none}}
+/* labour schedule */
+.lpt th.lt,.lpt td.lt2{position:sticky;left:0;background:#fff;z-index:1;text-align:left;min-width:150px}.lpt th.now,.lpt td.now{background:#FFF7F7}.lpt td.lc{padding:4px 3px;text-align:center}.lpt td.lc .hd{width:46px;height:34px;text-align:center;font-weight:600;padding:0 4px;font-size:13px}.lpt th{white-space:nowrap}
+.lpsum{display:flex;gap:28px;flex-wrap:wrap;border-top:1px solid var(--line);font-size:13px;align-items:flex-end}.lpsum>div{display:flex;flex-direction:column;gap:2px}.lpsum b{font-size:16px}
+.pwrow{display:inline-flex;gap:10px;flex-wrap:wrap;margin-left:6px}.pw{display:inline-flex;flex-direction:column;align-items:center;line-height:1.1}.pw b{font-size:12px}
+.polines{table-layout:fixed;width:100%}.polines th:nth-child(1){width:30px}.polines th:nth-child(3){width:64px}.polines th:nth-child(4){width:56px}.polines th:nth-child(5){width:120px}.polines th:nth-child(6){width:130px}.polines td{overflow-wrap:anywhere}

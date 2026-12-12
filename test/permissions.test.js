@@ -445,3 +445,34 @@ test('cost codes carry a type; cost mix splits labour vs material', async () => 
   const after = (await call(jb, '/api/projects/1/cost-report')).body; const by = Object.fromEntries(after.codes.map(c => [c.code, c.category]));
   assert.equal(by['70'], 'plant'); assert.equal(by['71'], 'material'); assert.equal(by['72'], 'labour');
 });
+
+test('purchase orders: raise, approval limit, issue, invoice moves committed to actual', async () => {
+  const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
+  const before = (await call(wade, '/api/projects/1/cost-report')).body; const mat = before.codes.find(c => c.category === 'material');
+  const po = (await call(wade, '/api/projects/1/pos', 'POST', { supplier: 'Test Supplies', description: 'Grooved fittings', cost_code_id: mat.id, lines: [{ description: 'Couplings', qty: 100, unit: 'ea', rate: 150 }] })).body;
+  assert.match(po.number, /^PO-26-0417-\d{3}$/); assert.equal(po.amount, 15000); assert.equal(po.status, 'draft'); assert.ok(po.needs_senior);
+  const tooBig = await call(wade, `/api/pos/${po.id}/approve`, 'POST', {}); assert.equal(tooBig.status, 403); // over the PM limit
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  assert.equal((await call(jb, `/api/pos/${po.id}/approve`, 'POST', {})).body.status, 'approved');
+  const mid = (await call(wade, '/api/projects/1/cost-report')).body.codes.find(c => c.id === mat.id); assert.equal(Math.round(mid.committed_total - mat.committed_total), 15000);
+  assert.equal((await call(wade, `/api/pos/${po.id}/issue`, 'POST', {})).body.status, 'issued');
+  const inv = (await call(wade, `/api/pos/${po.id}/invoices`, 'POST', { invoice_no: 'INV-1', amount: 6000 })).body; assert.equal(inv.invoiced, 6000); assert.equal(inv.open, 9000);
+  const after = (await call(wade, '/api/projects/1/cost-report')).body.codes.find(c => c.id === mat.id);
+  assert.equal(Math.round(after.actual - mat.actual), 6000); assert.equal(Math.round(after.committed_total - mat.committed_total), 9000);
+  const reg = (await call(jb, '/api/pos')).body; assert.ok(reg.pos.find(x => x.id === po.id)); assert.equal(reg.limit, 10000);
+  const field = await login('jordan.nguyen@premiersg.com.au'); assert.equal((await call(field, `/api/pos/${po.id}`)).status, 403);
+});
+
+test('labour schedule: plan per week, branch demand vs headcount, CTC from the plan', async () => {
+  const wade = await login('wade.kneale@premiersg.com.au'); await enter(wade, 1);
+  const L = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L.weeks.length, 8); assert.ok(L.trades.includes('Fire')); assert.ok(L.rates.Fire > 0);
+  const cells = L.weeks.map(w => ({ week: w, trade: 'Fire', heads: 3 }));
+  assert.equal((await call(wade, '/api/projects/1/labour-plan', 'PUT', { cells })).body.saved, 8);
+  const L2 = (await call(wade, '/api/projects/1/labour-plan?weeks=8')).body; assert.equal(L2.grid.find(g => g.trade === 'Fire').weeks[0].heads, 3);
+  assert.ok(L2.plan_hours >= 8 * 3 * 38);
+  const jb = await login('jayden.brown@premiersg.com.au'); await enter(jb, 1);
+  const S = (await call(jb, '/api/labour-schedule?weeks=8')).body; const job = S.jobs.find(j => j.id === 1); assert.equal(job.weeks[0], 3); assert.ok(S.capacity_total > 0); assert.equal(S.demand.length, 8);
+  const r = (await call(wade, '/api/projects/1/labour-plan/apply-ctc', 'POST', {})).body; assert.ok(r.ctc > 0);
+  const R = (await call(wade, '/api/projects/1/cost-report')).body; const lab = R.mix.find(m => m.category === 'labour'); assert.ok(Math.abs(lab.ctc - r.ctc) < 2);
+  const field = await login('jordan.nguyen@premiersg.com.au'); assert.equal((await call(field, '/api/labour-schedule')).status, 403);
+});

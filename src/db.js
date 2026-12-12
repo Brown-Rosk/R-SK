@@ -204,6 +204,28 @@ function migrate(d) {
     claimed REAL NOT NULL, earned REAL NOT NULL, wip REAL NOT NULL, forecast_margin_pct REAL, note TEXT,
     reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT NOT NULL DEFAULT (datetime('now')), lines TEXT,
     UNIQUE (project_id, period))`);
+  // Purchase orders: commitments raised against a cost code; invoices received against them become actual cost.
+  d.exec(`CREATE TABLE IF NOT EXISTS purchase_orders (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, number TEXT NOT NULL,
+    supplier TEXT NOT NULL, supplier_ref TEXT, description TEXT NOT NULL, cost_code_id INTEGER REFERENCES cost_codes(id),
+    amount REAL NOT NULL DEFAULT 0, invoiced REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft',
+    expected_date TEXT, delivery TEXT, note TEXT,
+    raised_by INTEGER REFERENCES users(id), raised_at TEXT NOT NULL DEFAULT (datetime('now')),
+    approved_by INTEGER REFERENCES users(id), approved_at TEXT, issued_at TEXT, closed_at TEXT, rejected_reason TEXT,
+    UNIQUE (project_id, number));
+  CREATE TABLE IF NOT EXISTS po_lines (
+    id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE, description TEXT NOT NULL,
+    qty REAL NOT NULL DEFAULT 1, unit TEXT, rate REAL NOT NULL DEFAULT 0, amount REAL NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS po_invoices (
+    id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE, invoice_no TEXT, amount REAL NOT NULL,
+    received_at TEXT NOT NULL, note TEXT, recorded_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')));
+  -- Labour schedule: planned heads per trade per week on each job; the labour forecast is built from it.
+  CREATE TABLE IF NOT EXISTS labour_plan (
+    id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, week_start TEXT NOT NULL,
+    trade TEXT NOT NULL, heads REAL NOT NULL DEFAULT 0, hours_per_head REAL NOT NULL DEFAULT 38, note TEXT,
+    updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (project_id, week_start, trade));`);
+  ensureColumn(d, 'companies', 'po_approval_limit', 'REAL');
   d.exec(`CREATE TABLE IF NOT EXISTS signup_invites (
     id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, note TEXT, trial_days INTEGER NOT NULL DEFAULT 30, plan TEXT NOT NULL DEFAULT 'trial',
     max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_by INTEGER REFERENCES users(id),
